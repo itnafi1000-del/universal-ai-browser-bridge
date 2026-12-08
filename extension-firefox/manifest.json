@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Universal AI Browser Bridge",
+  "version": "1.1.0",
+  "description": "Always-on local MCP bridge with a full permission & privacy dashboard for Antigravity, Claude, Codex, Cursor, and any MCP agent.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "universal-ai-browser-bridge@itnafi1000.local",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "tabs",
+    "activeTab",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Universal AI Browser Bridge Dashboard"
+  }
+}

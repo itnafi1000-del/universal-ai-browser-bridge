@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Universal AI Browser Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Top Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="logo">AI</div>
+        <div>
+          <h1>Universal Browser Bridge</h1>
+          <p class="subtitle">Antigravity • Claude • Codex • Cursor</p>
+        </div>
+      </div>
+      <span id="statusBadge" class="badge disconnected">Offline</span>
+    </header>
+
+    <!-- Connected Agents Bar -->
+    <div class="agents-bar">
+      <span class="agents-label">Connected Agents:</span>
+      <div id="agentsList" class="agents-chips">
+        <span class="chip muted">None</span>
+      </div>
+    </div>
+
+    <!-- Master Power Switch -->
+    <section class="master-card">
+      <div class="row">
+        <div>
+          <div class="master-title">Bridge Power</div>
+          <div class="hint">Instant kill-switch for all AI agents</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="enabledToggle" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab active" data-tab="permissions">Permissions</button>
+      <button class="tab" data-tab="privacy">Privacy &amp; Bank</button>
+      <button class="tab" data-tab="activity">Activity</button>
+    </nav>
+
+    <!-- TAB 1: PERMISSIONS -->
+    <section id="tab-permissions" class="tab-panel active">
+      <div class="card highlight-card">
+        <div class="row">
+          <div>
+            <strong>Full Access Mode</strong>
+            <div class="hint">Enable all browser capabilities at once</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="fullAccessToggle" />
+            <span class="slider accent"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card perm-list">
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Read Pages &amp; Tabs</div>
+            <div class="hint">View open tabs, page text &amp; DOM elements</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permRead" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Take Screenshots</div>
+            <div class="hint">Capture visible tab images for visual inspection</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permScreenshot" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Click, Type &amp; Scroll</div>
+            <div class="hint">Fill forms, click buttons &amp; run automations</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permInteract" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Tabs &amp; Navigation</div>
+            <div class="hint">Open, switch, close tabs &amp; navigate URLs</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permNavigate" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Execute Custom JS</div>
+            <div class="hint">Run JavaScript inside pages for advanced tasks</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permScript" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: PRIVACY & BANKING GUARD -->
+    <section id="tab-privacy" class="tab-panel">
+      <div class="card perm-list">
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Block Banking &amp; Payment Sites</div>
+            <div class="hint">Auto-block banks, PayPal, Stripe, bKash, Nagad, checkout</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="blockBankingToggle" />
+            <span class="slider warn"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Mask Bank/Card Numbers &amp; Passwords</div>
+            <div class="hint">Redact 13–19 digit card/bank numbers, IBAN &amp; password fields</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="maskSensitiveToggle" />
+            <span class="slider warn"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <label for="blockedDomains" class="label">
+          Custom Blocked Domains <span class="hint-inline">(one per line)</span>
+        </label>
+        <textarea id="blockedDomains" rows="3" placeholder="mybank.com&#10;mail.google.com"></textarea>
+
+        <label for="portInput" class="label" style="margin-top: 8px;">Local MCP Hub Port</label>
+        <div class="port-row">
+          <input type="number" id="portInput" min="1024" max="65535" value="18923" />
+          <button id="savePrivacyBtn" class="btn primary">Save</button>
+          <button id="reconnectBtn" class="btn secondary">Reconnect</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: ACTIVITY LOG -->
+    <section id="tab-activity" class="tab-panel">
+      <div class="card">
+        <div class="log-header">
+          <strong>Live Command History</strong>
+          <button id="clearLogBtn" class="link-btn">Clear Log</button>
+        </div>
+        <ul id="logList" class="log-list">
+          <li class="empty">No commands executed yet.</li>
+        </ul>
+      </div>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
