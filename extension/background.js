@@ -4,18 +4,24 @@ const api = typeof globalThis.browser !== "undefined" ? globalThis.browser : glo
 const DEFAULT_CONFIG = {
   enabled: true,
   port: 18923,
+  token: "",
   permissions: {
     read: true,       // list_tabs, get_page_content, query_elements
     screenshot: true, // take_screenshot
-    interact: true,   // click_element, type_text, scroll_page, wait_for_selector
+    mouse: true,      // click, dblclick, right-click, hover, drag, wheel, scroll, select
+    keyboard: true,   // type_text, press_key & shortcuts
     navigate: true,   // open_tab, switch_tab, close_tab, navigate
+    debug: true,      // get_console_logs, get_network_requests
     script: true,     // execute_script
   },
   privacy: {
-    blockBankingSites: true,    // Block banking, payment & financial sites
-    maskSensitiveData: true,    // Redact bank/card numbers & password values from page reads
+    blockBankingSites: true,  // Block banking, payment & financial sites
+    maskSensitiveData: true,  // Redact bank/card numbers & password values from page reads
+    domainMode: "blocklist",  // "blocklist" | "allowlist"
+    highlightActions: true,   // Flash a subtle blue indicator on elements before AI interacts
   },
   blockedDomains: [],
+  allowedDomains: [],
 };
 
 const BANKING_DOMAIN_PATTERNS = [
@@ -41,19 +47,26 @@ const BANKING_DOMAIN_PATTERNS = [
 ];
 
 const ACTION_PERMISSION_MAP = {
-  status: null, // always allowed when bridge is enabled
+  status: null,
   list_tabs: "read",
   get_page_content: "read",
   query_elements: "read",
   take_screenshot: "screenshot",
-  click_element: "interact",
-  type_text: "interact",
-  scroll_page: "interact",
-  wait_for_selector: "interact",
+  click_element: "mouse",
+  hover_element: "mouse",
+  mouse_action: "mouse",
+  drag_and_drop: "mouse",
+  select_option: "mouse",
+  scroll_page: "mouse",
+  wait_for_selector: "mouse",
+  type_text: "keyboard",
+  press_key: "keyboard",
   open_tab: "navigate",
   switch_tab: "navigate",
   close_tab: "navigate",
   navigate: "navigate",
+  get_console_logs: "debug",
+  get_network_requests: "debug",
   execute_script: "script",
 };
 
@@ -64,20 +77,23 @@ const RECONNECT_DELAY_MS = 3000;
 let ws = null;
 let pingTimer = null;
 let reconnectTimer = null;
-let connectionState = "disconnected"; // connected | connecting | disconnected | paused
+let connectionState = "disconnected";
 let connectedAgents = [];
 
 async function getConfig() {
   const stored = await api.storage.local.get([
     "enabled",
     "port",
+    "token",
     "permissions",
     "privacy",
     "blockedDomains",
+    "allowedDomains",
   ]);
   return {
     enabled: stored.enabled !== undefined ? stored.enabled : DEFAULT_CONFIG.enabled,
     port: Number(stored.port) || DEFAULT_CONFIG.port,
+    token: typeof stored.token === "string" ? stored.token : DEFAULT_CONFIG.token,
     permissions: {
       ...DEFAULT_CONFIG.permissions,
       ...(stored.permissions || {}),
@@ -89,6 +105,9 @@ async function getConfig() {
     blockedDomains: Array.isArray(stored.blockedDomains)
       ? stored.blockedDomains
       : DEFAULT_CONFIG.blockedDomains,
+    allowedDomains: Array.isArray(stored.allowedDomains)
+      ? stored.allowedDomains
+      : DEFAULT_CONFIG.allowedDomains,
   };
 }
 
@@ -101,7 +120,7 @@ async function addLog(agentName, action, detail, ok = true) {
     detail: detail ? String(detail).slice(0, 120) : "",
     ok,
   });
-  await api.storage.local.set({ activityLog: activityLog.slice(0, 30) });
+  await api.storage.local.set({ activityLog: activityLog.slice(0, 40) });
 }
 
 function updateBadge(state) {
@@ -170,7 +189,8 @@ async function connect() {
     return;
   }
 
-  ws.onopen = () => {
+  ws.onopen = async () => {
+    const cfg = await getConfig();
     updateBadge("connected");
     try {
       ws.send(
@@ -179,11 +199,11 @@ async function connect() {
           role: "extension",
           version: api.runtime.getManifest().version,
           userAgent: navigator.userAgent,
+          token: cfg.token || undefined,
         })
       );
     } catch {}
 
-    // Heartbeat ping keeps MV3 service worker active while WebSocket is open
     pingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
@@ -213,7 +233,7 @@ async function connect() {
       const agentName = msg.agentName || "MCP Agent";
 
       if (!cfg.enabled) {
-        const errMsg = "Bridge is paused by user in Chrome Dashboard.";
+        const errMsg = "Bridge is paused by user in Browser Dashboard.";
         sendResponse(msg.id, null, errMsg);
         await addLog(agentName, msg.action, errMsg, false);
         return;
@@ -221,7 +241,7 @@ async function connect() {
 
       const requiredPerm = ACTION_PERMISSION_MAP[msg.action];
       if (requiredPerm && !cfg.permissions[requiredPerm]) {
-        const errMsg = `Permission '${requiredPerm}' is disabled in Chrome Bridge Dashboard.`;
+        const errMsg = `Permission '${requiredPerm}' is disabled in Browser Bridge Dashboard.`;
         sendResponse(msg.id, null, errMsg);
         await addLog(agentName, msg.action, errMsg, false);
         return;
@@ -273,8 +293,19 @@ function sendResponse(id, result, error) {
 function summarizeParams(params) {
   if (!params) return "";
   if (params.url) return params.url;
+  if (params.key) {
+    const mods = [
+      params.ctrl && "Ctrl",
+      params.shift && "Shift",
+      params.alt && "Alt",
+      params.meta && "Meta",
+    ].filter(Boolean);
+    return mods.length ? `${mods.join("+")}+${params.key}` : params.key;
+  }
   if (params.selector) return params.selector;
+  if (params.fromSelector && params.toSelector) return `${params.fromSelector} -> ${params.toSelector}`;
   if (params.text) return params.text;
+  if (params.x != null && params.y != null) return `(${params.x}, ${params.y})`;
   if (params.tabId) return `tab #${params.tabId}`;
   return "";
 }
@@ -300,30 +331,44 @@ function isBankingUrl(urlStr) {
   }
 }
 
+function hostMatchesList(hostname, list) {
+  if (!list || list.length === 0) return false;
+  return list.some((d) => {
+    const clean = d.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+    if (!clean) return false;
+    return hostname === clean || hostname.endsWith("." + clean);
+  });
+}
+
 function isDomainBlocked(urlStr, config) {
   if (!urlStr) return false;
+  let hostname = "";
+  try {
+    hostname = new URL(urlStr).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+
+  // Allowlist mode: ONLY explicitly listed domains are accessible
+  if (config.privacy?.domainMode === "allowlist") {
+    if (!hostMatchesList(hostname, config.allowedDomains)) {
+      return `Blocked by Allowlist Mode ('${hostname}' is not in Allowed Domains)`;
+    }
+  }
+
   if (config.privacy?.blockBankingSites && isBankingUrl(urlStr)) {
     return "Blocked by Banking & Financial Sites Guard (disable in Dashboard to allow)";
   }
-  const blockedDomains = config.blockedDomains || [];
-  if (blockedDomains.length === 0) return false;
-  try {
-    const hostname = new URL(urlStr).hostname.toLowerCase();
-    const matched = blockedDomains.some((d) => {
-      const clean = d.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-      if (!clean) return false;
-      return hostname === clean || hostname.endsWith("." + clean);
-    });
-    if (matched) return `Blocked by custom domain blocklist (${hostname})`;
-  } catch {}
+
+  if (hostMatchesList(hostname, config.blockedDomains)) {
+    return `Blocked by custom domain blocklist (${hostname})`;
+  }
   return false;
 }
 
 function maskSensitiveText(text) {
   if (!text || typeof text !== "string") return text;
-  // Redact credit/debit card numbers & long bank account number sequences (13-19 digits, optionally grouped)
   let out = text.replace(/\b(?:\d[ -]*?){13,19}\b/g, "[REDACTED-FINANCIAL-NUMBER]");
-  // Redact IBAN-like patterns
   out = out.replace(/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, "[REDACTED-IBAN]");
   return out;
 }
@@ -340,13 +385,9 @@ async function resolveTab(tabId, config) {
       tab = allActive[0];
     }
   }
-  if (!tab) {
-    throw new Error("No active browser tab found.");
-  }
+  if (!tab) throw new Error("No active browser tab found.");
   const blockReason = isDomainBlocked(tab.url, config);
-  if (blockReason) {
-    throw new Error(`${blockReason}: ${tab.url}`);
-  }
+  if (blockReason) throw new Error(`${blockReason}: ${tab.url}`);
   return tab;
 }
 
@@ -379,7 +420,140 @@ function waitForTabLoad(tabId, timeoutMs = 15000) {
   });
 }
 
+async function runInMainWorld(tabId, func, args = []) {
+  try {
+    return await api.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args,
+      func,
+    });
+  } catch {
+    return await api.scripting.executeScript({
+      target: { tabId },
+      args,
+      func,
+    });
+  }
+}
+
+async function ensureDebugHook(tabId) {
+  await runInMainWorld(tabId, () => {
+    if (window.__UNIVERSAL_AI_BRIDGE_DEBUG__) return;
+    const store = {
+      console: [],
+      network: [],
+      attachedAt: new Date().toISOString(),
+    };
+    const MAX = 200;
+    const pushCapped = (arr, item) => {
+      arr.push(item);
+      if (arr.length > MAX) arr.shift();
+    };
+    const stringifyArg = (a) => {
+      try {
+        if (a instanceof Error) return `${a.name}: ${a.message}`;
+        if (typeof a === "object" && a !== null) return JSON.stringify(a).slice(0, 400);
+        return String(a).slice(0, 400);
+      } catch {
+        return "[Unserializable]";
+      }
+    };
+
+    for (const level of ["log", "info", "warn", "error"]) {
+      const orig = console[level];
+      console[level] = function (...args) {
+        pushCapped(store.console, {
+          ts: new Date().toISOString(),
+          level,
+          message: args.map(stringifyArg).join(" "),
+        });
+        return orig.apply(this, args);
+      };
+    }
+
+    window.addEventListener("error", (e) => {
+      pushCapped(store.console, {
+        ts: new Date().toISOString(),
+        level: "error",
+        message: `Uncaught ${e.message} (${e.filename || ""}:${e.lineno || 0})`,
+      });
+    });
+
+    window.addEventListener("unhandledrejection", (e) => {
+      pushCapped(store.console, {
+        ts: new Date().toISOString(),
+        level: "error",
+        message: `UnhandledRejection: ${stringifyArg(e.reason)}`,
+      });
+    });
+
+    // Hook fetch
+    const origFetch = window.fetch;
+    if (typeof origFetch === "function") {
+      window.fetch = async function (input, init) {
+        const start = performance.now();
+        const url = typeof input === "string" ? input : input?.url || String(input);
+        const method = (init?.method || input?.method || "GET").toUpperCase();
+        try {
+          const resp = await origFetch.apply(this, arguments);
+          pushCapped(store.network, {
+            ts: new Date().toISOString(),
+            type: "fetch",
+            method,
+            url,
+            status: resp.status,
+            ok: resp.ok,
+            durationMs: Math.round(performance.now() - start),
+          });
+          return resp;
+        } catch (err) {
+          pushCapped(store.network, {
+            ts: new Date().toISOString(),
+            type: "fetch",
+            method,
+            url,
+            status: 0,
+            ok: false,
+            error: err?.message || String(err),
+            durationMs: Math.round(performance.now() - start),
+          });
+          throw err;
+        }
+      };
+    }
+
+    // Hook XMLHttpRequest
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__uab_meta = { method: String(method || "GET").toUpperCase(), url: String(url || "") };
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      const start = performance.now();
+      const meta = this.__uab_meta || { method: "GET", url: "" };
+      this.addEventListener("loadend", () => {
+        pushCapped(store.network, {
+          ts: new Date().toISOString(),
+          type: "xhr",
+          method: meta.method,
+          url: meta.url,
+          status: this.status,
+          ok: this.status >= 200 && this.status < 400,
+          durationMs: Math.round(performance.now() - start),
+        });
+      });
+      return origSend.apply(this, arguments);
+    };
+
+    window.__UNIVERSAL_AI_BRIDGE_DEBUG__ = store;
+  });
+}
+
 async function handleAction(action, params, config) {
+  const highlight = Boolean(config.privacy?.highlightActions);
+
   switch (action) {
     case "status": {
       const tabs = await api.tabs.query({});
@@ -399,6 +573,7 @@ async function handleAction(action, params, config) {
         permissions: config.permissions,
         privacy: config.privacy,
         blockedDomainsCount: config.blockedDomains.length,
+        allowedDomainsCount: config.allowedDomains.length,
       };
     }
 
@@ -422,10 +597,7 @@ async function handleAction(action, params, config) {
     case "open_tab": {
       const blockReason = isDomainBlocked(params.url, config);
       if (blockReason) throw new Error(`${blockReason}: ${params.url}`);
-      const tab = await api.tabs.create({
-        url: params.url,
-        active: params.active !== false,
-      });
+      const tab = await api.tabs.create({ url: params.url, active: params.active !== false });
       await waitForTabLoad(tab.id, 12000);
       const updated = await api.tabs.get(tab.id);
       return { id: updated.id, windowId: updated.windowId, title: updated.title, url: updated.url };
@@ -446,7 +618,6 @@ async function handleAction(action, params, config) {
     case "navigate": {
       const tab = await resolveTab(params.tabId, config);
       const navAction = params.action || "goto";
-
       if (navAction === "goto") {
         if (!params.url) throw new Error("'url' is required for goto navigation.");
         const blockReason = isDomainBlocked(params.url, config);
@@ -463,7 +634,6 @@ async function handleAction(action, params, config) {
         await api.tabs.reload(tab.id);
         await loadPromise;
       }
-
       const updated = await api.tabs.get(tab.id);
       return { id: updated.id, title: updated.title, url: updated.url, status: updated.status };
     }
@@ -486,14 +656,12 @@ async function handleAction(action, params, config) {
             }
             const name = el.getAttribute("name");
             if (name) {
-              const tag = el.tagName.toLowerCase();
-              const sel = `${tag}[name="${CSS.escape(name)}"]`;
+              const sel = `${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
               if (document.querySelectorAll(sel).length === 1) return sel;
             }
             const aria = el.getAttribute("aria-label");
             if (aria) {
-              const tag = el.tagName.toLowerCase();
-              const sel = `${tag}[aria-label="${CSS.escape(aria)}"]`;
+              const sel = `${el.tagName.toLowerCase()}[aria-label="${CSS.escape(aria)}"]`;
               if (document.querySelectorAll(sel).length === 1) return sel;
             }
             const parts = [];
@@ -506,12 +674,8 @@ async function handleAction(action, params, config) {
               }
               const parent = cur.parentElement;
               if (parent) {
-                const siblings = Array.from(parent.children).filter(
-                  (c) => c.tagName === cur.tagName
-                );
-                if (siblings.length > 1) {
-                  part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
-                }
+                const siblings = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+                if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
               }
               parts.unshift(part);
               cur = parent;
@@ -521,9 +685,7 @@ async function handleAction(action, params, config) {
 
           function isVisible(el) {
             const style = window.getComputedStyle(el);
-            if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
-              return false;
-            }
+            if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
             const rect = el.getBoundingClientRect();
             return rect.width > 0 && rect.height > 0;
           }
@@ -549,7 +711,6 @@ async function handleAction(action, params, config) {
                   /card|cvv|cvc|iban|account|routing|ssn|pin|otp/i.test(
                     `${el.name || ""} ${el.id || ""} ${el.getAttribute("autocomplete") || ""} ${el.getAttribute("placeholder") || ""}`
                   ));
-
               const rawVal = isSensitiveInput ? "[REDACTED]" : el.value;
               const label = (
                 el.innerText ||
@@ -573,18 +734,11 @@ async function handleAction(action, params, config) {
             }
           }
 
-          return {
-            title: document.title,
-            url: location.href,
-            text,
-            interactiveElements: elements,
-          };
+          return { title: document.title, url: location.href, text, interactiveElements: elements };
         },
       });
 
-      if (maskSensitive) {
-        result.text = maskSensitiveText(result.text);
-      }
+      if (maskSensitive) result.text = maskSensitiveText(result.text);
       return { tabId: tab.id, ...result };
     }
 
@@ -641,12 +795,57 @@ async function handleAction(action, params, config) {
       ensureScriptableUrl(tab.url);
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [params.selector || null, params.text || null, params.index || 0],
-        func: (selector, text, index) => {
+        args: [
+          params.selector || null,
+          params.text || null,
+          params.x ?? null,
+          params.y ?? null,
+          params.button || "left",
+          params.clickCount || 1,
+          params.index || 0,
+          highlight,
+        ],
+        func: (selector, text, x, y, button, clickCount, index, doHighlight) => {
+          function flash(el, cx, cy, label) {
+            if (!doHighlight) return;
+            const box = document.createElement("div");
+            const rect = el ? el.getBoundingClientRect() : { left: cx - 12, top: cy - 12, width: 24, height: 24 };
+            Object.assign(box.style, {
+              position: "fixed",
+              left: `${rect.left - 2}px`,
+              top: `${rect.top - 2}px`,
+              width: `${Math.max(rect.width + 4, 18)}px`,
+              height: `${Math.max(rect.height + 4, 18)}px`,
+              border: "2px solid #3b82f6",
+              borderRadius: "6px",
+              boxShadow: "0 0 12px rgba(59,130,246,0.7)",
+              pointerEvents: "none",
+              zIndex: "2147483647",
+              transition: "opacity 0.25s",
+            });
+            const tag = document.createElement("span");
+            tag.textContent = label;
+            Object.assign(tag.style, {
+              position: "absolute",
+              top: "-18px",
+              left: "0",
+              background: "#2563eb",
+              color: "#fff",
+              fontSize: "10px",
+              fontFamily: "sans-serif",
+              padding: "1px 5px",
+              borderRadius: "4px",
+              whiteSpace: "nowrap",
+            });
+            box.appendChild(tag);
+            document.documentElement.appendChild(box);
+            setTimeout(() => (box.style.opacity = "0"), 300);
+            setTimeout(() => box.remove(), 550);
+          }
+
           let el = null;
           if (selector) {
-            const matches = document.querySelectorAll(selector);
-            el = matches[index] || null;
+            el = document.querySelectorAll(selector)[index] || null;
           } else if (text) {
             const target = text.trim().toLowerCase();
             const candidates = Array.from(
@@ -658,8 +857,8 @@ async function handleAction(action, params, config) {
                 .trim()
                 .toLowerCase();
               if (!t) return false;
-              const rect = node.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0 && (t === target || t.includes(target));
+              const r = node.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && (t === target || t.includes(target));
             });
             candidates.sort((a, b) => {
               const ta = (a.innerText || a.value || "").trim().toLowerCase();
@@ -669,17 +868,251 @@ async function handleAction(action, params, config) {
               return ta.length - tb.length;
             });
             el = candidates[index] || null;
+          } else if (x != null && y != null) {
+            el = document.elementFromPoint(x, y);
           }
 
-          if (!el) return { ok: false, error: `Element not found (${selector || text})` };
-          el.scrollIntoView({ behavior: "instant", block: "center" });
+          if (!el) return { ok: false, error: `Element not found (${selector || text || `${x},${y}`})` };
+
+          if (x == null || y == null) {
+            el.scrollIntoView({ behavior: "instant", block: "center" });
+          }
+          const rect = el.getBoundingClientRect();
+          const cx = x != null ? x : Math.round(rect.left + rect.width / 2);
+          const cy = y != null ? y : Math.round(rect.top + rect.height / 2);
+          const btnCode = button === "right" ? 2 : button === "middle" ? 1 : 0;
+
+          flash(el, cx, cy, button === "right" ? "AI: right-click" : clickCount === 2 ? "AI: dblclick" : "AI: click");
           el.focus?.();
-          el.click();
+
+          const base = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btnCode, detail: clickCount };
+          for (let i = 1; i <= clickCount; i++) {
+            const opts = { ...base, detail: i };
+            el.dispatchEvent(new PointerEvent("pointerdown", opts));
+            el.dispatchEvent(new MouseEvent("mousedown", opts));
+            el.dispatchEvent(new PointerEvent("pointerup", opts));
+            el.dispatchEvent(new MouseEvent("mouseup", opts));
+            if (button === "left") {
+              if (i === 1 && clickCount === 1) el.click();
+              else el.dispatchEvent(new MouseEvent("click", opts));
+            } else if (button === "right") {
+              el.dispatchEvent(new MouseEvent("contextmenu", opts));
+            } else {
+              el.dispatchEvent(new MouseEvent("auxclick", opts));
+            }
+          }
+          if (clickCount === 2 && button === "left") {
+            el.dispatchEvent(new MouseEvent("dblclick", base));
+          }
+
           return {
             ok: true,
             tag: el.tagName.toLowerCase(),
             text: (el.innerText || el.value || "").trim().slice(0, 100),
+            x: cx,
+            y: cy,
+            button,
+            clickCount,
           };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "hover_element": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [params.selector || null, params.text || null, params.x ?? null, params.y ?? null, params.index || 0, highlight],
+        func: (selector, text, x, y, index, doHighlight) => {
+          let el = null;
+          if (selector) el = document.querySelectorAll(selector)[index] || null;
+          else if (text) {
+            const target = text.trim().toLowerCase();
+            el =
+              Array.from(document.querySelectorAll("a, button, li, span, div, [role='menuitem'], [role='button']")).find(
+                (n) => {
+                  const r = n.getBoundingClientRect();
+                  const t = (n.innerText || n.getAttribute("aria-label") || "").trim().toLowerCase();
+                  return r.width > 0 && r.height > 0 && (t === target || t.includes(target));
+                }
+              ) || null;
+          } else if (x != null && y != null) {
+            el = document.elementFromPoint(x, y);
+          }
+
+          if (!el) return { ok: false, error: "Target element for hover not found" };
+          if (x == null || y == null) el.scrollIntoView({ behavior: "instant", block: "center" });
+          const rect = el.getBoundingClientRect();
+          const cx = x != null ? x : Math.round(rect.left + rect.width / 2);
+          const cy = y != null ? y : Math.round(rect.top + rect.height / 2);
+
+          if (doHighlight) {
+            const box = document.createElement("div");
+            Object.assign(box.style, {
+              position: "fixed",
+              left: `${rect.left - 2}px`,
+              top: `${rect.top - 2}px`,
+              width: `${rect.width + 4}px`,
+              height: `${rect.height + 4}px`,
+              border: "2px dashed #38bdf8",
+              borderRadius: "6px",
+              pointerEvents: "none",
+              zIndex: "2147483647",
+            });
+            document.documentElement.appendChild(box);
+            setTimeout(() => box.remove(), 450);
+          }
+
+          const opts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy };
+          el.dispatchEvent(new PointerEvent("pointerover", opts));
+          el.dispatchEvent(new PointerEvent("pointerenter", { ...opts, bubbles: false }));
+          el.dispatchEvent(new MouseEvent("mouseover", opts));
+          el.dispatchEvent(new MouseEvent("mouseenter", { ...opts, bubbles: false }));
+          el.dispatchEvent(new PointerEvent("pointermove", opts));
+          el.dispatchEvent(new MouseEvent("mousemove", opts));
+
+          return { ok: true, tag: el.tagName.toLowerCase(), x: cx, y: cy };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "mouse_action": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [
+          params.action,
+          params.x ?? null,
+          params.y ?? null,
+          params.selector || null,
+          params.button || "left",
+          params.deltaX || 0,
+          params.deltaY || 300,
+        ],
+        func: (action, x, y, selector, button, deltaX, deltaY) => {
+          let el = selector ? document.querySelector(selector) : null;
+          let cx = x;
+          let cy = y;
+          if (el) {
+            const r = el.getBoundingClientRect();
+            if (cx == null) cx = Math.round(r.left + r.width / 2);
+            if (cy == null) cy = Math.round(r.top + r.height / 2);
+          } else {
+            if (cx == null) cx = Math.round(window.innerWidth / 2);
+            if (cy == null) cy = Math.round(window.innerHeight / 2);
+            el = document.elementFromPoint(cx, cy) || document.body;
+          }
+
+          const btnCode = button === "right" ? 2 : button === "middle" ? 1 : 0;
+          const opts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btnCode };
+
+          if (action === "move") {
+            el.dispatchEvent(new PointerEvent("pointermove", opts));
+            el.dispatchEvent(new MouseEvent("mousemove", opts));
+          } else if (action === "down") {
+            el.dispatchEvent(new PointerEvent("pointerdown", opts));
+            el.dispatchEvent(new MouseEvent("mousedown", opts));
+          } else if (action === "up") {
+            el.dispatchEvent(new PointerEvent("pointerup", opts));
+            el.dispatchEvent(new MouseEvent("mouseup", opts));
+          } else if (action === "click") {
+            el.dispatchEvent(new MouseEvent("mousedown", opts));
+            el.dispatchEvent(new MouseEvent("mouseup", opts));
+            el.dispatchEvent(new MouseEvent("click", opts));
+          } else if (action === "dblclick") {
+            el.dispatchEvent(new MouseEvent("dblclick", { ...opts, detail: 2 }));
+          } else if (action === "contextmenu") {
+            el.dispatchEvent(new MouseEvent("contextmenu", { ...opts, button: 2 }));
+          } else if (action === "wheel") {
+            el.dispatchEvent(new WheelEvent("wheel", { ...opts, deltaX, deltaY }));
+            window.scrollBy({ left: deltaX, top: deltaY, behavior: "smooth" });
+          }
+
+          return { ok: true, action, tag: el.tagName.toLowerCase(), x: cx, y: cy };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "drag_and_drop": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [
+          params.fromSelector || null,
+          params.toSelector || null,
+          params.fromX ?? null,
+          params.fromY ?? null,
+          params.toX ?? null,
+          params.toY ?? null,
+        ],
+        func: (fromSelector, toSelector, fromX, fromY, toX, toY) => {
+          const src = fromSelector ? document.querySelector(fromSelector) : document.elementFromPoint(fromX, fromY);
+          const dst = toSelector ? document.querySelector(toSelector) : document.elementFromPoint(toX, toY);
+          if (!src) return { ok: false, error: "Drag source element not found" };
+          if (!dst) return { ok: false, error: "Drop target element not found" };
+
+          const sr = src.getBoundingClientRect();
+          const dr = dst.getBoundingClientRect();
+          const sx = fromX != null ? fromX : Math.round(sr.left + sr.width / 2);
+          const sy = fromY != null ? fromY : Math.round(sr.top + sr.height / 2);
+          const dx = toX != null ? toX : Math.round(dr.left + dr.width / 2);
+          const dy = toY != null ? toY : Math.round(dr.top + dr.height / 2);
+
+          const dt = typeof DataTransfer !== "undefined" ? new DataTransfer() : undefined;
+          src.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: sx, clientY: sy }));
+          src.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: sx, clientY: sy }));
+          src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, clientX: sx, clientY: sy, dataTransfer: dt }));
+
+          dst.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: dx, clientY: dy }));
+          dst.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: dx, clientY: dy }));
+          dst.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, clientX: dx, clientY: dy, dataTransfer: dt }));
+          dst.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, clientX: dx, clientY: dy, dataTransfer: dt }));
+          dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, clientX: dx, clientY: dy, dataTransfer: dt }));
+
+          dst.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: dx, clientY: dy }));
+          dst.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: dx, clientY: dy }));
+          src.dispatchEvent(new DragEvent("dragend", { bubbles: true, clientX: dx, clientY: dy, dataTransfer: dt }));
+
+          return { ok: true, from: { x: sx, y: sy }, to: { x: dx, y: dy } };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "select_option": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [params.selector, params.value ?? null, params.label ?? null, params.index ?? null],
+        func: (selector, value, label, index) => {
+          const sel = document.querySelector(selector);
+          if (!sel || sel.tagName.toLowerCase() !== "select") {
+            return { ok: false, error: `<select> element not found: ${selector}` };
+          }
+          let targetIdx = -1;
+          const opts = Array.from(sel.options);
+          if (value != null) targetIdx = opts.findIndex((o) => o.value === value);
+          else if (label != null) targetIdx = opts.findIndex((o) => o.text.trim().toLowerCase() === label.trim().toLowerCase());
+          else if (index != null) targetIdx = index;
+
+          if (targetIdx < 0 || targetIdx >= opts.length) {
+            return { ok: false, error: "Matching option not found in <select>" };
+          }
+          sel.selectedIndex = targetIdx;
+          sel.dispatchEvent(new Event("input", { bubbles: true }));
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: true, selectedIndex: targetIdx, value: opts[targetIdx].value, label: opts[targetIdx].text };
         },
       });
       if (!result.ok) throw new Error(result.error);
@@ -691,13 +1124,31 @@ async function handleAction(action, params, config) {
       ensureScriptableUrl(tab.url);
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [params.selector, params.text, params.clear !== false, Boolean(params.pressEnter)],
-        func: (selector, text, clear, pressEnter) => {
+        args: [params.selector, params.text, params.clear !== false, Boolean(params.pressEnter), highlight],
+        func: (selector, text, clear, pressEnter, doHighlight) => {
           const el = document.querySelector(selector);
           if (!el) return { ok: false, error: `Element not found: ${selector}` };
 
           el.scrollIntoView({ behavior: "instant", block: "center" });
           el.focus();
+
+          if (doHighlight) {
+            const rect = el.getBoundingClientRect();
+            const box = document.createElement("div");
+            Object.assign(box.style, {
+              position: "fixed",
+              left: `${rect.left - 2}px`,
+              top: `${rect.top - 2}px`,
+              width: `${rect.width + 4}px`,
+              height: `${rect.height + 4}px`,
+              border: "2px solid #8b5cf6",
+              borderRadius: "6px",
+              pointerEvents: "none",
+              zIndex: "2147483647",
+            });
+            document.documentElement.appendChild(box);
+            setTimeout(() => box.remove(), 450);
+          }
 
           if (el.isContentEditable) {
             if (clear) el.textContent = "";
@@ -705,9 +1156,7 @@ async function handleAction(action, params, config) {
             el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
           } else if ("value" in el) {
             const proto =
-              el.tagName === "TEXTAREA"
-                ? window.HTMLTextAreaElement.prototype
-                : window.HTMLInputElement.prototype;
+              el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
             const nextVal = clear ? text : (el.value || "") + text;
             if (setter) setter.call(el, nextVal);
@@ -727,6 +1176,81 @@ async function handleAction(action, params, config) {
           }
 
           return { ok: true, selector, valueLength: text.length };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "press_key": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [
+          params.key,
+          Boolean(params.ctrl),
+          Boolean(params.shift),
+          Boolean(params.alt),
+          Boolean(params.meta),
+          params.selector || null,
+          params.repeat || 1,
+        ],
+        func: (key, ctrlKey, shiftKey, altKey, metaKey, selector, repeat) => {
+          let target = selector ? document.querySelector(selector) : document.activeElement || document.body;
+          if (!target) return { ok: false, error: `Target element not found: ${selector}` };
+          target.focus?.();
+
+          const keyCodeMap = {
+            Enter: 13,
+            Escape: 27,
+            Tab: 9,
+            Backspace: 8,
+            Delete: 46,
+            ArrowUp: 38,
+            ArrowDown: 40,
+            ArrowLeft: 37,
+            ArrowRight: 39,
+            Home: 36,
+            End: 35,
+            PageUp: 33,
+            PageDown: 34,
+            " ": 32,
+          };
+          const code =
+            key.length === 1 && /[a-z]/i.test(key)
+              ? `Key${key.toUpperCase()}`
+              : key.length === 1 && /\d/.test(key)
+                ? `Digit${key}`
+                : key === " "
+                  ? "Space"
+                  : key;
+          const keyCode = keyCodeMap[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+
+          const opts = {
+            key,
+            code,
+            keyCode,
+            which: keyCode,
+            ctrlKey,
+            shiftKey,
+            altKey,
+            metaKey,
+            bubbles: true,
+            cancelable: true,
+          };
+
+          for (let i = 0; i < repeat; i++) {
+            target.dispatchEvent(new KeyboardEvent("keydown", opts));
+            target.dispatchEvent(new KeyboardEvent("keypress", opts));
+            target.dispatchEvent(new KeyboardEvent("keyup", opts));
+          }
+
+          if (key === "Enter" && target.form && !ctrlKey && !altKey) {
+            target.form.requestSubmit?.();
+          }
+
+          return { ok: true, key, ctrlKey, shiftKey, altKey, metaKey, repeat, targetTag: target.tagName.toLowerCase() };
         },
       });
       if (!result.ok) throw new Error(result.error);
@@ -789,36 +1313,63 @@ async function handleAction(action, params, config) {
       return { tabId: tab.id, ...result };
     }
 
+    case "get_console_logs": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      await ensureDebugHook(tab.id);
+      const [{ result }] = await runInMainWorld(
+        tab.id,
+        (level, clear, limit) => {
+          const store = window.__UNIVERSAL_AI_BRIDGE_DEBUG__;
+          if (!store) return { attached: false, logs: [] };
+          let logs = store.console;
+          if (level && level !== "all") logs = logs.filter((l) => l.level === level);
+          const sliced = logs.slice(-limit);
+          if (clear) store.console = [];
+          return { attached: true, attachedAt: store.attachedAt, count: sliced.length, logs: sliced };
+        },
+        [params.level || "all", Boolean(params.clear), params.limit || 50]
+      );
+      return { tabId: tab.id, ...result };
+    }
+
+    case "get_network_requests": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      await ensureDebugHook(tab.id);
+      const [{ result }] = await runInMainWorld(
+        tab.id,
+        (failedOnly, clear, limit) => {
+          const store = window.__UNIVERSAL_AI_BRIDGE_DEBUG__;
+          if (!store) return { attached: false, requests: [] };
+          let reqs = store.network;
+          if (failedOnly) reqs = reqs.filter((r) => !r.ok || r.status >= 400 || r.status === 0);
+          const sliced = reqs.slice(-limit);
+          if (clear) store.network = [];
+          return { attached: true, attachedAt: store.attachedAt, count: sliced.length, requests: sliced };
+        },
+        [Boolean(params.failedOnly), Boolean(params.clear), params.limit || 50]
+      );
+      return { tabId: tab.id, ...result };
+    }
+
     case "execute_script": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const execFunc = async (code) => {
-        try {
-          const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-          const fn = new AsyncFunction(code);
-          const value = await fn();
-          return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)) };
-        } catch (err) {
-          return { ok: false, error: err?.message || String(err) };
-        }
-      };
-      let execResults;
-      try {
-        execResults = await api.scripting.executeScript({
-          target: { tabId: tab.id },
-          world: "MAIN",
-          args: [params.code],
-          func: execFunc,
-        });
-      } catch {
-        // Fallback for older Firefox/Safari builds without MAIN world support
-        execResults = await api.scripting.executeScript({
-          target: { tabId: tab.id },
-          args: [params.code],
-          func: execFunc,
-        });
-      }
-      const [{ result }] = execResults;
+      const [{ result }] = await runInMainWorld(
+        tab.id,
+        async (code) => {
+          try {
+            const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+            const fn = new AsyncFunction(code);
+            const value = await fn();
+            return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)) };
+          } catch (err) {
+            return { ok: false, error: err?.message || String(err) };
+          }
+        },
+        [params.code]
+      );
       if (!result.ok) throw new Error(result.error);
       return { tabId: tab.id, result: result.value };
     }
@@ -845,28 +1396,26 @@ api.runtime.onMessage.addListener((msg, _sender, sendResp) => {
     if (msg.type === "get_state") {
       const config = await getConfig();
       const { activityLog = [] } = await api.storage.local.get("activityLog");
-      sendResp({
-        state: connectionState,
-        connectedAgents,
-        config,
-        activityLog,
-      });
+      sendResp({ state: connectionState, connectedAgents, config, activityLog });
     } else if (msg.type === "update_config") {
       const current = await getConfig();
       const nextEnabled = msg.enabled !== undefined ? msg.enabled : current.enabled;
       const nextPort = msg.port !== undefined ? Number(msg.port) || DEFAULT_CONFIG.port : current.port;
-      const portChanged = nextPort !== current.port;
-      const enabledChanged = nextEnabled !== current.enabled;
+      const nextToken = msg.token !== undefined ? String(msg.token).trim() : current.token;
+      const reconnectNeeded =
+        nextPort !== current.port || nextEnabled !== current.enabled || nextToken !== current.token;
 
       await api.storage.local.set({
         enabled: nextEnabled,
         port: nextPort,
+        token: nextToken,
         permissions: msg.permissions ? { ...current.permissions, ...msg.permissions } : current.permissions,
         privacy: msg.privacy ? { ...current.privacy, ...msg.privacy } : current.privacy,
         blockedDomains: msg.blockedDomains !== undefined ? msg.blockedDomains : current.blockedDomains,
+        allowedDomains: msg.allowedDomains !== undefined ? msg.allowedDomains : current.allowedDomains,
       });
 
-      if (enabledChanged || portChanged) {
+      if (reconnectNeeded) {
         disconnect(nextEnabled ? "connecting" : "paused");
         if (nextEnabled) connect();
       }

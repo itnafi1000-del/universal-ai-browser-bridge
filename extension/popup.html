@@ -7,19 +7,17 @@
 </head>
 <body>
   <div class="app">
-    <!-- Top Header -->
     <header class="header">
       <div class="brand">
         <div class="logo">AI</div>
         <div>
-          <h1>Universal Browser Bridge</h1>
+          <h1>Universal Browser Bridge <span class="ver">v2.0</span></h1>
           <p class="subtitle">Antigravity • Claude • Codex • Cursor</p>
         </div>
       </div>
       <span id="statusBadge" class="badge disconnected">Offline</span>
     </header>
 
-    <!-- Connected Agents Bar -->
     <div class="agents-bar">
       <span class="agents-label">Connected Agents:</span>
       <div id="agentsList" class="agents-chips">
@@ -27,7 +25,6 @@
       </div>
     </div>
 
-    <!-- Master Power Switch -->
     <section class="master-card">
       <div class="row">
         <div>
@@ -41,7 +38,6 @@
       </div>
     </section>
 
-    <!-- Navigation Tabs -->
     <nav class="tabs">
       <button class="tab active" data-tab="permissions">Permissions</button>
       <button class="tab" data-tab="privacy">Privacy &amp; Bank</button>
@@ -54,7 +50,7 @@
         <div class="row">
           <div>
             <strong>Full Access Mode</strong>
-            <div class="hint">Enable all browser capabilities at once</div>
+            <div class="hint">Enable all 7 browser capability groups at once</div>
           </div>
           <label class="switch">
             <input type="checkbox" id="fullAccessToggle" />
@@ -67,7 +63,7 @@
         <div class="perm-item">
           <div>
             <div class="perm-title">Read Pages &amp; Tabs</div>
-            <div class="hint">View open tabs, page text &amp; DOM elements</div>
+            <div class="hint">List tabs, read page text &amp; inspect DOM</div>
           </div>
           <label class="switch small">
             <input type="checkbox" id="permRead" />
@@ -88,11 +84,22 @@
 
         <div class="perm-item">
           <div>
-            <div class="perm-title">Click, Type &amp; Scroll</div>
-            <div class="hint">Fill forms, click buttons &amp; run automations</div>
+            <div class="perm-title">Mouse Controls</div>
+            <div class="hint">Click, right/double-click, hover, drag-drop, wheel &amp; select</div>
           </div>
           <label class="switch small">
-            <input type="checkbox" id="permInteract" />
+            <input type="checkbox" id="permMouse" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Keyboard Controls</div>
+            <div class="hint">Type text, press keys &amp; shortcuts (Ctrl/Shift/Alt/Meta)</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permKeyboard" />
             <span class="slider"></span>
           </label>
         </div>
@@ -104,6 +111,17 @@
           </div>
           <label class="switch small">
             <input type="checkbox" id="permNavigate" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Console &amp; Network Debug</div>
+            <div class="hint">Read console logs, JS errors &amp; fetch/XHR requests</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="permDebug" />
             <span class="slider"></span>
           </label>
         </div>
@@ -138,25 +156,51 @@
         <div class="perm-item">
           <div>
             <div class="perm-title">Mask Bank/Card Numbers &amp; Passwords</div>
-            <div class="hint">Redact 13–19 digit card/bank numbers, IBAN &amp; password fields</div>
+            <div class="hint">Redact 13–19 digit numbers, IBAN &amp; password inputs</div>
           </div>
           <label class="switch small">
             <input type="checkbox" id="maskSensitiveToggle" />
             <span class="slider warn"></span>
           </label>
         </div>
+
+        <div class="perm-item">
+          <div>
+            <div class="perm-title">Visual Action Highlighting</div>
+            <div class="hint">Flash a brief blue outline on elements when AI acts</div>
+          </div>
+          <label class="switch small">
+            <input type="checkbox" id="highlightActionsToggle" />
+            <span class="slider"></span>
+          </label>
+        </div>
       </div>
 
       <div class="card">
-        <label for="blockedDomains" class="label">
-          Custom Blocked Domains <span class="hint-inline">(one per line)</span>
-        </label>
-        <textarea id="blockedDomains" rows="3" placeholder="mybank.com&#10;mail.google.com"></textarea>
+        <label for="domainModeSelect" class="label">Domain Access Mode</label>
+        <select id="domainModeSelect">
+          <option value="blocklist">Blocklist — Allow all except blocked domains</option>
+          <option value="allowlist">Allowlist — ONLY allow listed domains</option>
+        </select>
 
-        <label for="portInput" class="label" style="margin-top: 8px;">Local MCP Hub Port</label>
-        <div class="port-row">
-          <input type="number" id="portInput" min="1024" max="65535" value="18923" />
-          <button id="savePrivacyBtn" class="btn primary">Save</button>
+        <label for="domainsTextarea" id="domainsLabel" class="label" style="margin-top: 8px;">
+          Blocked Domains <span class="hint-inline">(one per line)</span>
+        </label>
+        <textarea id="domainsTextarea" rows="2" placeholder="mybank.com&#10;mail.google.com"></textarea>
+
+        <div class="grid-2" style="margin-top: 8px;">
+          <div>
+            <label for="portInput" class="label">Hub Port</label>
+            <input type="number" id="portInput" min="1024" max="65535" value="18923" />
+          </div>
+          <div>
+            <label for="tokenInput" class="label">Auth Token <span class="hint-inline">(optional)</span></label>
+            <input type="password" id="tokenInput" placeholder="CHROME_BRIDGE_TOKEN" />
+          </div>
+        </div>
+
+        <div class="port-row" style="margin-top: 8px;">
+          <button id="savePrivacyBtn" class="btn primary" style="flex: 1;">Save Settings</button>
           <button id="reconnectBtn" class="btn secondary">Reconnect</button>
         </div>
       </div>

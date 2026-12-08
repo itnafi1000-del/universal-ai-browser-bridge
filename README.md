@@ -1,36 +1,32 @@
 <div align="center">
 
-# 🌐 Universal AI Browser Bridge
+# 🌐 Universal AI Browser Bridge (v2.0)
 
-**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — live, always-on, permission-controlled access to your real browser.**
+**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — live, always-on, permission-controlled access to your real browser, including full Mouse & Keyboard controls and Console/Network debugging.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/Version-2.0.0-2563EB)](#whats-new-in-v20)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#step-3-install-the-browser-extension)
-[![MCP Compatible](https://img.shields.io/badge/Protocol-MCP%20Standard-8B5CF6)](#step-4-connect-your-ai-agents)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-21%20Tools-8B5CF6)](#complete-mcp-tool-reference-21-tools)
 [![Multi-Agent Hub](https://img.shields.io/badge/Multi--Agent-Simultaneous%20Hub-16A34A)](#architecture)
 
 </div>
 
 ---
 
-## ✨ What Is This?
+## ✨ What's New in v2.0
 
-**Universal AI Browser Bridge** connects your everyday browser directly to your AI coding & productivity agents using the **Model Context Protocol (MCP)** over a strictly local (`127.0.0.1`) WebSocket hub.
-
-Instead of spinning up an empty, logged-out headless browser, your AI agents can—**with your explicit permission**—see your open tabs, read pages, take screenshots, fill forms, click buttons, and execute multi-step automations right inside your real browser, while a built-in **Control Dashboard** keeps you in complete charge of what they can and cannot touch.
-
-### Key Features
-
-- **🤝 Universal Multi-Agent Hub:** Connect **Antigravity, Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, and Windsurf** — even **at the exact same time**. The first MCP process hosts the local WebSocket hub (`127.0.0.1:18923`); every additional agent automatically attaches as a Peer Relay with zero port conflicts.
-- **🎛️ Built-In Control Dashboard:** Click the extension icon anytime for:
-  - **Bridge Power** 1-click instant kill-switch
-  - **Full Access Mode** toggle OR granular per-capability switches (*Read*, *Screenshots*, *Click/Type*, *Tabs/Navigation*, *Custom JS*)
-  - **Banking & Financial Guard** (ON by default) — auto-blocks banking, payment & checkout pages (PayPal, Stripe, bKash, Nagad, major banks, etc.)
-  - **Sensitive Data Masking** (ON by default) — automatically redacts password fields, 13–19 digit card/bank numbers, and IBANs from page reads
-  - **Connected Agents** live chips + **Live Command History** showing exactly which agent ran each action
-- **🌍 Cross-Browser Ready:** Works on **Chrome, Edge, Brave, Opera, Vivaldi, Arc, Firefox, Zen Browser, LibreWolf, Floorp, Waterfox**, and **Safari (macOS)**.
-- **🔒 100% Local & Private:** No cloud relay, no telemetry, no external servers. All traffic stays strictly on `127.0.0.1`.
+- **🖱️ Full Mouse Controls** (`mouse` permission): Single/double/right/middle click, coordinate clicks, hover menus (`hover_element`), low-level `mouse_action` (move, down, up, wheel), HTML5 + Pointer `drag_and_drop`, and `<select>` dropdown selection.
+- **⌨️ Full Keyboard Controls** (`keyboard` permission): `type_text` (React/Vue/Angular compatible) + `press_key` with full modifier combos (`Ctrl`, `Shift`, `Alt`, `Meta`) and repeat counts.
+- **🐛 Developer Debugging** (`debug` permission): Live `get_console_logs` (logs, warnings, uncaught JS errors) and `get_network_requests` (`fetch` & `XHR` URLs, status codes, durations, failed-only filtering).
+- **🛡️ Hardened Security:**
+  - **WebSocket Origin Protection:** Rejects connections from `http://` and `https://` web pages (prevents Cross-Site WebSocket Hijacking).
+  - **Optional Shared Auth Token (`CHROME_BRIDGE_TOKEN`):** Extra handshake secret configurable in both MCP config and Dashboard.
+  - **Blocklist & Allowlist Modes:** Switch between blocking specific/banking domains OR restricting agents strictly to an **Allowlist** (e.g., only `localhost` and `github.com`).
+  - **Visual Action Highlighting:** Briefly flashes a glowing blue outline on elements when an AI agent clicks, hovers, or types.
+- **⚡ One-Command Setup (`setup.js`):** Auto-installs dependencies and configures Antigravity, Claude Desktop, Cursor, and Codex CLI in a single command.
+- **🎨 Custom Extension Icons:** Crisp PNG icons bundled for Chromium and Firefox.
 
 ---
 
@@ -43,12 +39,12 @@ flowchart LR
     A3["OpenAI Codex CLI"] --> HUB
     A4["Cursor / Windsurf"] --> HUB
 
-    subgraph Local Machine ["Local Machine (127.0.0.1:18923)"]
-        HUB["Multi-Agent MCP Hub & Peer Relay<br/>(mcp-server/index.js)"]
+    subgraph Local Machine ["Local Machine (127.0.0.1:18923 • Origin-Protected)"]
+        HUB["Multi-Agent MCP Hub & Peer Relay<br/>(mcp-server/index.js — 21 Tools)"]
     end
 
-    HUB <-->|"Local WebSocket<br/>(Heartbeat Keep-Alive)"| EXT["Browser Extension<br/>Dashboard + Permission & Privacy Guard"]
-    EXT -->|"Tabs • DOM • Click • Type • Screenshot"| BR["Live Browser<br/>Chrome / Edge / Brave / Firefox / Arc"]
+    HUB <-->|"Local WebSocket<br/>(Heartbeat + Optional Token)"| EXT["Browser Extension v2.0<br/>Dashboard • 7 Permission Groups • Privacy Guard"]
+    EXT -->|"Mouse • Keyboard • Tabs • Screenshot • Console/Network"| BR["Live Browser<br/>Chrome / Edge / Brave / Firefox / Arc"]
 ```
 
 ---
@@ -59,106 +55,79 @@ flowchart LR
 | --- | --- | --- |
 | **Chromium (MV3)** | Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Arc, Chromium | `extension/` |
 | **Gecko (MV3)** | Mozilla Firefox, Zen Browser, LibreWolf, Floorp, Waterfox | `extension-firefox/` |
-| **WebKit (macOS)** | Apple Safari (via Xcode converter) | `extension/` |
+| **WebKit (macOS)** | Apple Safari (via `xcrun safari-web-extension-converter`) | `extension/` |
 
-| AI Agent / Client | Supported | Simultaneous Multi-Agent |
-| --- | :---: | :---: |
-| **Antigravity** | ✅ | ✅ |
-| **Claude Desktop** | ✅ | ✅ |
-| **Claude Code CLI** | ✅ | ✅ |
-| **OpenAI Codex CLI** | ✅ | ✅ |
-| **Cursor** | ✅ | ✅ |
-| **Windsurf & any MCP client** | ✅ | ✅ |
+| AI Agent / Client | Supported | Simultaneous Multi-Agent | One-Command `setup.js` |
+| --- | :---: | :---: | :---: |
+| **Antigravity** | ✅ | ✅ | ✅ `--antigravity` |
+| **Claude Desktop** | ✅ | ✅ | ✅ `--claude` |
+| **Claude Code CLI** | ✅ | ✅ | `claude mcp add ...` |
+| **OpenAI Codex CLI** | ✅ | ✅ | ✅ `--codex` |
+| **Cursor** | ✅ | ✅ | ✅ `--cursor` |
+| **Windsurf & any MCP client** | ✅ | ✅ | Manual JSON |
 
 ---
 
 ## 🚀 Step-by-Step Integration Guide
 
-Follow these 5 steps to get up and running in under 3 minutes.
-
 ### Step 1: Prerequisites
+Ensure **Node.js v18+** and **Git** are installed (`node -v`).
 
-Make sure you have **Node.js v18 or higher** and **Git** installed:
-
-```bash
-node -v
-npm -v
-```
-
-> Don't have Node.js? Download the LTS version from [nodejs.org](https://nodejs.org/).
-
----
-
-### Step 2: Clone & Install the MCP Server
-
-Open your terminal (PowerShell, Command Prompt, or Bash) and run:
+### Step 2: Clone & Run One-Command Setup (Recommended)
 
 ```bash
 git clone https://github.com/itnafi1000-del/universal-ai-browser-bridge.git
-cd universal-ai-browser-bridge/mcp-server
-npm install
+cd universal-ai-browser-bridge
+node setup.js --all
 ```
 
-Take note of the **full path** to `mcp-server/index.js` — you will paste it in Step 4:
-- **Windows example:** `C:/Users/YourName/universal-ai-browser-bridge/mcp-server/index.js` *(use forward slashes `/` in JSON)*
-- **macOS / Linux example:** `/Users/YourName/universal-ai-browser-bridge/mcp-server/index.js`
+Or target specific agents only:
+```bash
+node setup.js --antigravity --claude --codex --cursor
+```
+
+> Want to preview changes first? Run `node setup.js --dry-run --all`.
 
 ---
 
-### Step 3: Install the Browser Extension
+### Step 3: Install the Browser Extension (10 seconds)
 
 <details open>
 <summary><b>Google Chrome, Edge, Brave, Opera, Vivaldi, Arc (Chromium)</b></summary>
 
-1. Open your browser's Extensions page:
-   - Chrome: `chrome://extensions`
-   - Edge: `edge://extensions`
-   - Brave: `brave://extensions`
-   - Opera: `opera://extensions`
-   - Vivaldi: `vivaldi://extensions`
-2. Turn **ON** **Developer mode** (usually a toggle in the top-right corner).
-3. Click **Load unpacked**.
-4. Select the **`extension`** folder inside `universal-ai-browser-bridge`.
-5. Pin the **Universal AI Browser Bridge** icon to your toolbar so you can open the Dashboard with 1 click.
+1. Open your browser's Extensions page (`chrome://extensions`, `edge://extensions`, `brave://extensions`, `opera://extensions`, or `vivaldi://extensions`).
+2. Turn **ON** **Developer mode** (top-right).
+3. Click **Load unpacked** and select the **`extension`** folder.
+4. Pin **Universal AI Browser Bridge** to your toolbar.
 
 </details>
 
 <details>
 <summary><b>Firefox, Zen Browser, LibreWolf, Floorp, Waterfox (Gecko)</b></summary>
 
-1. Open `about:debugging#/runtime/this-firefox` in the address bar.
-2. Click **Load Temporary Add-on...**
-3. Select the file **`extension-firefox/manifest.json`**.
-4. Pin the extension icon to your toolbar to access the Dashboard.
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on...** and select **`extension-firefox/manifest.json`**.
 
 </details>
 
 <details>
 <summary><b>Apple Safari (macOS)</b></summary>
 
-1. Run Apple's built-in converter from the repository root:
-   ```bash
-   xcrun safari-web-extension-converter extension/ --project-location ./safari-build
-   ```
-2. Open the generated Xcode project, press **Run (⌘R)** to build the app.
-3. In Safari, go to **Settings → Extensions** and enable **Universal AI Browser Bridge**.
+```bash
+xcrun safari-web-extension-converter extension/ --project-location ./safari-build
+```
+Build in Xcode (`⌘R`) and enable the extension in **Safari → Settings → Extensions**.
 
 </details>
 
 ---
 
-### Step 4: Connect Your AI Agents
+### Step 4: Manual Agent Configuration (Optional)
 
-Add the MCP server configuration to **any or all** of the AI agents you use. Replace `<FULL_PATH>` with your actual path to `universal-ai-browser-bridge`.
+If you prefer configuring an agent manually instead of running `node setup.js`, replace `<FULL_PATH>` with your repository path (use `/` on Windows):
 
-<details open>
-<summary><b>1. Antigravity</b></summary>
-
-Open your MCP config file:
-- **Windows:** `C:\Users\<YourUser>\.gemini\config\mcp_config.json`
-- **macOS / Linux:** `~/.gemini/config/mcp_config.json`
-
-Add `"browser-bridge"` inside `"mcpServers"`:
+<details>
+<summary><b>Antigravity</b> (<code>~/.gemini/config/mcp_config.json</code>)</summary>
 
 ```json
 {
@@ -174,19 +143,10 @@ Add `"browser-bridge"` inside `"mcpServers"`:
   }
 }
 ```
-
-Reload/restart Antigravity to activate the server.
-
 </details>
 
 <details>
-<summary><b>2. Claude Desktop</b></summary>
-
-Open your Claude Desktop config file:
-- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
-- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
-
-Add `"browser-bridge"` inside `"mcpServers"`:
+<summary><b>Claude Desktop</b> (<code>claude_desktop_config.json</code>)</summary>
 
 ```json
 {
@@ -202,31 +162,18 @@ Add `"browser-bridge"` inside `"mcpServers"`:
   }
 }
 ```
-
-Fully quit and reopen Claude Desktop.
-
 </details>
 
 <details>
-<summary><b>3. Claude Code CLI</b></summary>
-
-Run this single command in your terminal:
+<summary><b>Claude Code CLI</b></summary>
 
 ```bash
 claude mcp add browser-bridge -e CHROME_BRIDGE_PORT=18923 -e CHROME_BRIDGE_AGENT_NAME="Claude Code" -- node "<FULL_PATH>/mcp-server/index.js"
 ```
-
-Verify with:
-```bash
-claude mcp list
-```
-
 </details>
 
 <details>
-<summary><b>4. OpenAI Codex CLI</b></summary>
-
-Open `~/.codex/config.toml` (or `%USERPROFILE%\.codex\config.toml` on Windows) and add:
+<summary><b>OpenAI Codex CLI</b> (<code>~/.codex/config.toml</code>)</summary>
 
 ```toml
 [mcp_servers.browser-bridge]
@@ -234,15 +181,10 @@ command = "node"
 args = ["<FULL_PATH>/mcp-server/index.js"]
 env = { CHROME_BRIDGE_PORT = "18923", CHROME_BRIDGE_AGENT_NAME = "Codex" }
 ```
-
-Restart your Codex session.
-
 </details>
 
 <details>
-<summary><b>5. Cursor / Windsurf</b></summary>
-
-Open **Settings → MCP → Add new global MCP server** (or edit `~/.cursor/mcp.json`) and add:
+<summary><b>Cursor / Windsurf</b> (<code>~/.cursor/mcp.json</code>)</summary>
 
 ```json
 {
@@ -258,106 +200,71 @@ Open **Settings → MCP → Add new global MCP server** (or edit `~/.cursor/mcp.
   }
 }
 ```
-
 </details>
 
 ---
 
 ### Step 5: Verify It Works
 
-1. Click the **Universal AI Browser Bridge** icon in your browser toolbar.
-2. Within 3 seconds of starting your AI agent, the badge should turn **green (`ON`)** and the Dashboard will show:
-   - Status: **`CONNECTED`**
-   - **Connected Agents:** chips for each connected agent (e.g., `Antigravity`, `Claude Code`)
-3. Try asking your AI agent:
-   > *"Check my browser status and list all my open tabs."*
-   > *"Take a screenshot of my active tab and tell me what's on the screen."*
+Restart/reload your AI agent. Within 3 seconds, the extension badge turns **green (`ON`)** and the Dashboard shows **`CONNECTED`** along with your connected agent chip(s).
 
 ---
 
-## 🎛️ Using the Control Dashboard
+## 🎛️ Control Dashboard Overview
 
-Click the extension icon anytime to manage permissions in real time (changes take effect immediately — no restart needed):
+Click the extension icon anytime to manage permissions in real time:
 
 | Tab | Controls | What It Does |
 | --- | --- | --- |
-| **Top Bar** | **Bridge Power** | Instant master kill-switch. Turning it OFF blocks all agent commands immediately. |
-| **Permissions** | **Full Access Mode** | 1-click toggle to enable/disable all 5 browser capability groups together. |
-| **Permissions** | **Granular Toggles** | Individually allow or block: **Read Pages & Tabs**, **Take Screenshots**, **Click/Type/Scroll**, **Tabs & Navigation**, and **Execute Custom JS**. |
-| **Privacy & Bank** | **Block Banking & Payment Sites** | *(ON by default)* Blocks access to banking/payment domains (PayPal, Stripe, bKash, Nagad, major banks, `/checkout`, `/billing`, etc.). Toggle OFF if you explicitly want access. |
-| **Privacy & Bank** | **Mask Bank/Card Numbers & Passwords** | *(ON by default)* Automatically replaces password inputs, 13–19 digit bank/card numbers, and IBANs with `[REDACTED]`. |
-| **Privacy & Bank** | **Custom Blocked Domains** | Add any domain (one per line, e.g. `mail.google.com`) that agents must never read or touch. |
-| **Activity** | **Live Command History** | Shows the last 30 commands with timestamp, agent name, action, target, and success/blocked indicator. |
+| **Top Bar** | **Bridge Power** | Instant kill-switch halting all agent commands immediately. |
+| **Permissions** | **Full Access Mode** | 1-click switch enabling/disabling all 7 capability groups at once. |
+| **Permissions** | **7 Granular Toggles** | Independently toggle **Read Pages & Tabs**, **Take Screenshots**, **Mouse Controls**, **Keyboard Controls**, **Tabs & Navigation**, **Console & Network Debug**, and **Execute Custom JS**. |
+| **Privacy & Bank** | **Block Banking & Payment Sites** | *(ON by default)* Blocks banks, PayPal, Stripe, bKash, Nagad, `/checkout`, `/billing`. Toggle OFF if you explicitly want access. |
+| **Privacy & Bank** | **Mask Bank/Card Numbers & Passwords** | *(ON by default)* Redacts password values, 13–19 digit card/bank numbers, and IBANs. |
+| **Privacy & Bank** | **Visual Action Highlighting** | *(ON by default)* Flashes a brief blue outline on elements before AI clicks/hovers/types. |
+| **Privacy & Bank** | **Blocklist / Allowlist Mode** | Switch between blocking specific domains OR allowing ONLY your listed domains. |
+| **Privacy & Bank** | **Hub Port & Auth Token** | Configure local port (default `18923`) and optional `CHROME_BRIDGE_TOKEN`. |
+| **Activity** | **Live Command History** | Shows the last 40 commands with agent name, timestamp, action, and status. |
 
 ---
 
-## 🧰 Complete MCP Tool Reference (14 Tools)
+## 🧰 Complete MCP Tool Reference (21 Tools)
 
 | Tool | Permission Group | Description |
 | --- | --- | --- |
-| `browser_status` | Always | Connection health, connected agents, active permissions & active tab summary |
+| `browser_status` | Always | Connection health, connected agents, permissions & active tab summary |
 | `list_tabs` | Read | Lists all open tabs across every browser window |
-| `get_page_content` | Read | Extracts visible page text, title, URL, and interactive elements with CSS selectors |
-| `query_elements` | Read | Inspects elements matching a CSS selector (text, values, visibility, bounding rect) |
-| `take_screenshot` | Screenshot | Captures a PNG screenshot of the visible tab and sends it directly to the AI agent |
-| `click_element` | Interact | Clicks an element by CSS selector or by visible button/link text |
-| `type_text` | Interact | Types/fills into `<input>`, `<textarea>`, or `contenteditable` (React/Vue/Angular compatible) |
-| `scroll_page` | Interact | Scrolls up, down, to top/bottom, or scrolls a target element into view |
-| `wait_for_selector` | Interact | Waits up to `timeoutMs` for a dynamically rendered element to appear |
-| `open_tab` | Navigate | Opens a URL in a new tab and waits for it to load |
-| `switch_tab` | Navigate | Focuses a specific tab and its browser window |
-| `close_tab` | Navigate | Closes a tab by `tabId` |
-| `navigate` | Navigate | Navigates to a URL or triggers `back`, `forward`, or `reload` |
-| `execute_script` | Script | Runs custom async JavaScript inside the page and returns JSON-serializable results |
-
----
-
-## 💡 Example Prompts to Try
-
-- *"Look at my active tab and summarize the main points."*
-- *"Open `https://news.ycombinator.com`, read the top 10 stories, and give me a quick summary."*
-- *"Fill out the contact form on my current tab with my details and pause before clicking Submit."*
-- *"Compare the pricing tables across the 3 tabs I have open right now."*
-- *"Take a screenshot of my localhost app tab and tell me why the layout looks broken."*
+| `get_page_content` | Read | Extracts visible text, title, URL & interactive elements with selectors |
+| `query_elements` | Read | Inspects elements matching a CSS selector (text, values, visibility, rect) |
+| `take_screenshot` | Screenshot | Captures a PNG screenshot of the visible tab |
+| `click_element` | Mouse | Left/right/middle click or double-click by selector, text, or `(x, y)` coords |
+| `hover_element` | Mouse | Hover mouse over selector, text, or `(x, y)` to reveal menus/tooltips |
+| `mouse_action` | Mouse | Low-level `move`, `down`, `up`, `click`, `dblclick`, `contextmenu`, `wheel` |
+| `drag_and_drop` | Mouse | Drag from source selector/coords to target selector/coords (Pointer + HTML5) |
+| `select_option` | Mouse | Select an option in `<select>` by `value`, `label`, or `index` |
+| `scroll_page` | Mouse | Scroll up, down, top, bottom, or scroll an element into view |
+| `wait_for_selector` | Mouse | Wait for a dynamic element to appear in the DOM |
+| `type_text` | Keyboard | Fill `<input>`, `<textarea>`, or `contenteditable` (React/Vue/Angular safe) |
+| `press_key` | Keyboard | Press any key or shortcut (`Ctrl+K`, `Shift+Tab`, `Escape`, `Enter`, arrows) |
+| `open_tab` | Navigate | Open a new tab and wait for load |
+| `switch_tab` | Navigate | Focus a tab and its browser window |
+| `close_tab` | Navigate | Close a tab by `tabId` |
+| `navigate` | Navigate | Navigate to URL or trigger `back`, `forward`, `reload` |
+| `get_console_logs` | Debug | Capture and read browser `console.log`/`warn`/`error` & uncaught JS errors |
+| `get_network_requests` | Debug | Capture and read `fetch`/`XHR` requests, status codes, durations & failures |
+| `execute_script` | Script | Run custom async JavaScript inside the page context |
 
 ---
 
 ## 🛠️ Troubleshooting
 
-- **Extension shows `Offline` / red `!` badge:**
-  - Make sure at least one configured AI agent (Antigravity, Claude, Codex, Cursor) is running so the MCP server is active.
-  - Check that the port in the Dashboard (**Privacy & Bank → Local MCP Hub Port**, default `18923`) matches `CHROME_BRIDGE_PORT` in your agent's MCP config.
-  - Click **Reconnect** in the Dashboard.
-- **`Cannot inject script into restricted browser page`:**
-  - Browsers forbid extensions from running scripts on internal pages like `chrome://extensions`, `edge://settings`, `about:config`, or the Chrome Web Store. Switch to a normal `http://` or `https://` tab.
-- **`Blocked by Banking & Financial Sites Guard`:**
-  - The privacy guard is working as intended. If you intentionally want to allow a financial site, open the Dashboard → **Privacy & Bank** and toggle off **Block Banking & Payment Sites**.
-- **Want to use a different port?**
-  - Change `CHROME_BRIDGE_PORT` in your MCP config (e.g. `"19900"`) and update the port in the Dashboard → **Privacy & Bank** → **Save**.
-
----
-
-## 📂 Project Structure
-
-```text
-universal-ai-browser-bridge/
-├── extension/              # Chromium Manifest V3 extension (Chrome, Edge, Brave, Opera, Vivaldi, Arc)
-│   ├── manifest.json
-│   ├── background.js       # Always-on WebSocket client, permission engine & privacy guard
-│   ├── popup.html          # 3-tab Control Dashboard UI
-│   ├── popup.css
-│   └── popup.js
-├── extension-firefox/      # Firefox / Zen / LibreWolf Manifest V3 extension (Gecko)
-│   └── ...
-├── mcp-server/             # Universal Multi-Agent MCP Server & Local WebSocket Hub
-│   ├── index.js
-│   └── package.json
-├── LICENSE
-└── README.md
-```
+- **Extension shows `Offline` / red `!`:** Make sure at least one configured AI agent is running, verify the port matches (`18923`), and click **Reconnect** in the Dashboard.
+- **`Invalid auth token`:** If you set `CHROME_BRIDGE_TOKEN` in your MCP config, enter the exact same token in **Dashboard → Privacy & Bank → Auth Token** and click **Save Settings**.
+- **`Blocked by Banking & Financial Sites Guard` / `Allowlist Mode`:** Adjust the toggle or domain list in **Dashboard → Privacy & Bank**.
+- **`Cannot inject script into restricted browser page`:** Switch to a regular `http://` or `https://` tab (browsers block extensions on `chrome://`, `edge://`, `about:`, etc.).
 
 ---
 
 ## 📄 License
 
-Released under the [MIT License](LICENSE). Contributions, issues, and feature requests are welcome!
+Released under the [MIT License](LICENSE). Contributions, issues, and PRs are welcome!

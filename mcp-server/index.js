@@ -7,6 +7,7 @@ import { z } from "zod";
 const PORT = Number(process.env.CHROME_BRIDGE_PORT || 18923);
 const HOST = "127.0.0.1";
 const REQUEST_TIMEOUT_MS = Number(process.env.CHROME_BRIDGE_TIMEOUT_MS || 25000);
+const AUTH_TOKEN = (process.env.CHROME_BRIDGE_TOKEN || "").trim();
 
 let localAgentName = process.env.CHROME_BRIDGE_AGENT_NAME || "MCP Agent";
 
@@ -15,12 +16,15 @@ function log(...args) {
   console.error("[chrome-bridge-mcp]", ...args);
 }
 
+function isAllowedOrigin(origin) {
+  // Local Node.js MCP peer agents do not send an Origin header
+  if (!origin) return true;
+  // Allow only browser extension origins; block http:// and https:// web pages (CSWSH protection)
+  return /^(chrome-extension|moz-extension|safari-web-extension|extension):\/\//i.test(origin);
+}
+
 // ---------------------------------------------------------------------------
 // Multi-Agent Transport Layer (Auto Hub / Peer Relay)
-// - First MCP instance binds ws://127.0.0.1:18923 as the Hub.
-// - Additional MCP instances (Claude, Codex, Cursor, Antigravity, etc.)
-//   detect EADDRINUSE and connect as Peer Agents to the Hub.
-// - If the Hub exits, peers automatically retry and promote a new Hub.
 // ---------------------------------------------------------------------------
 let mode = "init"; // "hub" | "peer"
 let wss = null;
@@ -30,7 +34,7 @@ let peerSocket = null;
 let peerReconnectTimer = null;
 
 // Hub state
-const connectedPeerAgents = new Map(); // ws -> { id, name, connectedAt }
+const connectedPeerAgents = new Map(); // ws -> { name, connectedAt }
 let hubReqCounter = 0;
 const hubPending = new Map(); // hubReqId -> { resolve, reject, timer, peerWs, origId }
 
@@ -61,7 +65,7 @@ function broadcastAgentsToExtension() {
 function dispatchToExtensionFromHub({ action, params, agentName, timeoutMs, peerWs, origId }) {
   return new Promise((resolve, reject) => {
     if (!extensionSocket || extensionSocket.readyState !== WebSocket.OPEN) {
-      const errMsg = `Chrome extension is not connected to ws://${HOST}:${PORT}. Make sure Chrome is open, the Universal Browser Bridge extension is installed, and the bridge is enabled.`;
+      const errMsg = `Browser extension is not connected to ws://${HOST}:${PORT}. Make sure your browser is open, Universal AI Browser Bridge is installed, and Bridge Power is ON.`;
       if (peerWs && peerWs.readyState === WebSocket.OPEN) {
         peerWs.send(JSON.stringify({ type: "agent_response", id: origId, error: errMsg }));
         resolve();
@@ -74,7 +78,7 @@ function dispatchToExtensionFromHub({ action, params, agentName, timeoutMs, peer
     const hubId = ++hubReqCounter;
     const timer = setTimeout(() => {
       hubPending.delete(hubId);
-      const errMsg = `Timed out after ${timeoutMs}ms waiting for Chrome action: ${action}`;
+      const errMsg = `Timed out after ${timeoutMs}ms waiting for browser action: ${action}`;
       if (peerWs && peerWs.readyState === WebSocket.OPEN) {
         peerWs.send(JSON.stringify({ type: "agent_response", id: origId, error: errMsg }));
         resolve();
@@ -113,7 +117,11 @@ function startHub() {
   wss = new WebSocketServer({ host: HOST, port: PORT });
 
   wss.on("listening", () => {
-    log(`Hub listening on ws://${HOST}:${PORT} (multi-agent ready)`);
+    log(
+      `Hub listening on ws://${HOST}:${PORT} (multi-agent ready, origin-protected${
+        AUTH_TOKEN ? ", token-auth ON" : ""
+      })`
+    );
   });
 
   wss.on("error", (err) => {
@@ -137,7 +145,15 @@ function startHub() {
       return;
     }
 
+    const origin = req.headers.origin;
+    if (!isAllowedOrigin(origin)) {
+      log(`Rejected disallowed WebSocket origin: ${origin}`);
+      ws.close(1008, "Browser web origins not allowed");
+      return;
+    }
+
     let role = "unknown";
+    let authenticated = !AUTH_TOKEN;
 
     ws.on("message", (raw) => {
       let msg;
@@ -155,6 +171,12 @@ function startHub() {
       }
 
       if (msg.type === "hello") {
+        if (AUTH_TOKEN && (msg.token || "").trim() !== AUTH_TOKEN) {
+          log(`Rejected client with invalid auth token (role=${msg.role || "unknown"})`);
+          ws.close(1008, "Invalid auth token");
+          return;
+        }
+        authenticated = true;
         role = msg.role || "extension";
         if (role === "extension") {
           if (extensionSocket && extensionSocket !== ws) {
@@ -168,7 +190,7 @@ function startHub() {
             version: msg.version,
             userAgent: msg.userAgent,
           };
-          log("Chrome extension connected");
+          log(`Browser extension connected (v${msg.version || "?"})`);
           broadcastAgentsToExtension();
         } else if (role === "agent") {
           connectedPeerAgents.set(ws, {
@@ -181,6 +203,11 @@ function startHub() {
         return;
       }
 
+      if (!authenticated) {
+        ws.close(1008, "Authentication required");
+        return;
+      }
+
       if (msg.type === "agent_rename" && role === "agent") {
         const entry = connectedPeerAgents.get(ws);
         if (entry && msg.agentName) {
@@ -190,7 +217,6 @@ function startHub() {
         return;
       }
 
-      // Response from Chrome Extension
       if (msg.type === "response" && msg.id != null) {
         const pending = hubPending.get(msg.id);
         if (!pending) return;
@@ -216,7 +242,6 @@ function startHub() {
         return;
       }
 
-      // Request relayed from a Peer MCP Agent (Claude, Codex, Cursor, etc.)
       if (msg.type === "agent_request" && msg.id != null) {
         if (msg.action === "__hub_status") {
           if (!extensionSocket || extensionSocket.readyState !== WebSocket.OPEN) {
@@ -229,7 +254,7 @@ function startHub() {
                   mode: "peer",
                   wsUrl: `ws://${HOST}:${PORT}`,
                   connectedAgents: getConnectedAgentNames(),
-                  message: "Chrome extension is not connected.",
+                  message: "Browser extension is not connected.",
                 },
               })
             );
@@ -286,7 +311,7 @@ function startHub() {
       if (extensionSocket === ws) {
         extensionSocket = null;
         extensionMeta = null;
-        log("Chrome extension disconnected");
+        log("Browser extension disconnected");
         for (const [id, pending] of hubPending.entries()) {
           clearTimeout(pending.timer);
           if (pending.peerWs && pending.peerWs.readyState === WebSocket.OPEN) {
@@ -294,12 +319,12 @@ function startHub() {
               JSON.stringify({
                 type: "agent_response",
                 id: pending.origId,
-                error: "Chrome extension disconnected during command",
+                error: "Browser extension disconnected during command",
               })
             );
             pending.resolve();
           } else {
-            pending.reject(new Error("Chrome extension disconnected during command"));
+            pending.reject(new Error("Browser extension disconnected during command"));
           }
           hubPending.delete(id);
         }
@@ -335,6 +360,7 @@ function startPeer() {
         type: "hello",
         role: "agent",
         agentName: localAgentName,
+        token: AUTH_TOKEN || undefined,
       })
     );
   });
@@ -360,19 +386,16 @@ function startPeer() {
     if (peerSocket === ws) peerSocket = null;
     for (const [id, pending] of peerPending.entries()) {
       clearTimeout(pending.timer);
-      pending.reject(new Error("Disconnected from Chrome Bridge Hub"));
+      pending.reject(new Error("Disconnected from Browser Bridge Hub"));
       peerPending.delete(id);
     }
-    // Try promoting to Hub after a short delay in case the previous Hub exited
     peerReconnectTimer = setTimeout(() => {
       peerReconnectTimer = null;
       startHub();
     }, 1500);
   });
 
-  ws.on("error", () => {
-    // close handler will handle retry / promotion
-  });
+  ws.on("error", () => {});
 }
 
 function sendCommand(action, params = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -389,7 +412,7 @@ function sendCommand(action, params = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
 
   return new Promise((resolve, reject) => {
     if (!peerSocket || peerSocket.readyState !== WebSocket.OPEN) {
-      reject(new Error(`Not connected to Chrome Bridge Hub at ws://${HOST}:${PORT}.`));
+      reject(new Error(`Not connected to Browser Bridge Hub at ws://${HOST}:${PORT}.`));
       return;
     }
     const id = ++peerReqCounter;
@@ -424,15 +447,13 @@ function errorResult(err) {
   };
 }
 
-// Start Hub (or automatically fall back to Peer Relay if another agent holds the port)
 startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "1.1.0",
+  version: "2.0.0",
 });
 
-// Detect connected MCP client name (Antigravity, Claude Desktop, Claude Code, Codex, Cursor, etc.)
 server.server.oninitialized = () => {
   const clientInfo = server.server.getClientVersion?.();
   if (clientInfo?.name && !process.env.CHROME_BRIDGE_AGENT_NAME) {
@@ -446,16 +467,15 @@ server.server.oninitialized = () => {
   }
 };
 
-// 1. Browser status & permissions
+// --- 1. Status ---
 server.tool(
   "browser_status",
-  "Check Chrome extension connection, active permissions, connected AI agents, and active tab summary.",
+  "Check browser extension connection, active permissions, privacy mode, connected AI agents, and active tab summary.",
   {},
   async () => {
     try {
       if (mode === "peer") {
-        const res = await sendCommand("__hub_status", {});
-        return textResult(res);
+        return textResult(await sendCommand("__hub_status", {}));
       }
       if (!extensionSocket || extensionSocket.readyState !== WebSocket.OPEN) {
         return textResult({
@@ -463,7 +483,7 @@ server.tool(
           mode: "hub",
           wsUrl: `ws://${HOST}:${PORT}`,
           connectedAgents: getConnectedAgentNames(),
-          message: "Chrome extension is not connected.",
+          message: "Browser extension is not connected.",
         });
       }
       const info = await sendCommand("status");
@@ -481,10 +501,10 @@ server.tool(
   }
 );
 
-// 2. List all tabs
+// --- 2-6. Tabs & Navigation ---
 server.tool(
   "list_tabs",
-  "List all open Chrome tabs across all windows (id, windowId, title, url, active, status).",
+  "List all open browser tabs across all windows (id, windowId, title, url, active, status).",
   {},
   async () => {
     try {
@@ -495,7 +515,6 @@ server.tool(
   }
 );
 
-// 3. Open new tab
 server.tool(
   "open_tab",
   "Open a new browser tab at the given URL.",
@@ -512,12 +531,11 @@ server.tool(
   }
 );
 
-// 4. Switch tab
 server.tool(
   "switch_tab",
-  "Activate and focus a specific Chrome tab by its tabId.",
+  "Activate and focus a specific browser tab by its tabId.",
   {
-    tabId: z.number().int().describe("The Chrome tab ID to focus."),
+    tabId: z.number().int().describe("The browser tab ID to focus."),
   },
   async ({ tabId }) => {
     try {
@@ -528,12 +546,11 @@ server.tool(
   }
 );
 
-// 5. Close tab
 server.tool(
   "close_tab",
-  "Close a Chrome tab by its tabId.",
+  "Close a browser tab by its tabId.",
   {
-    tabId: z.number().int().describe("The Chrome tab ID to close."),
+    tabId: z.number().int().describe("The browser tab ID to close."),
   },
   async ({ tabId }) => {
     try {
@@ -544,17 +561,12 @@ server.tool(
   }
 );
 
-// 6. Navigate
 server.tool(
   "navigate",
   "Navigate the active tab (or specified tabId) to a URL, or go back/forward/reload.",
   {
     url: z.string().optional().describe("URL to navigate to."),
-    action: z
-      .enum(["goto", "back", "forward", "reload"])
-      .optional()
-      .default("goto")
-      .describe("Navigation action."),
+    action: z.enum(["goto", "back", "forward", "reload"]).optional().default("goto"),
     tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
     waitForLoad: z.boolean().optional().default(true).describe("Wait until the page finishes loading."),
   },
@@ -567,7 +579,7 @@ server.tool(
   }
 );
 
-// 7. Read page content & interactive elements
+// --- 7-9. Observation & Screenshot ---
 server.tool(
   "get_page_content",
   "Read the visible text, title, URL, and interactive elements (buttons, inputs, links with selectors) of a tab.",
@@ -585,7 +597,6 @@ server.tool(
   }
 );
 
-// 8. Query DOM elements
 server.tool(
   "query_elements",
   "Find elements matching a CSS selector and return their text, attributes, visibility, and bounding box.",
@@ -603,20 +614,46 @@ server.tool(
   }
 );
 
-// 9. Click element
+server.tool(
+  "take_screenshot",
+  "Capture a PNG screenshot of the currently visible tab so the agent can visually inspect it.",
+  {
+    tabId: z.number().int().optional().describe("Optional tab ID to focus before capturing."),
+  },
+  async (params) => {
+    try {
+      const res = await sendCommand("take_screenshot", params);
+      const base64 = res.dataUrl.replace(/^data:image\/png;base64,/, "");
+      return {
+        content: [
+          { type: "image", data: base64, mimeType: "image/png" },
+          { type: "text", text: `Captured screenshot of tab ${res.tabId}: ${res.title} (${res.url})` },
+        ],
+      };
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+// --- 10-16. Full Mouse Controls ---
 server.tool(
   "click_element",
-  "Click an element on the page by CSS selector or by visible text.",
+  "Click an element by CSS selector, visible text, or (x, y) viewport coordinates. Supports left/right/middle click and double-click.",
   {
     selector: z.string().optional().describe("CSS selector of the element to click."),
     text: z.string().optional().describe("Visible text to match if selector is not provided."),
+    x: z.number().optional().describe("Viewport X coordinate to click if selector/text not provided."),
+    y: z.number().optional().describe("Viewport Y coordinate to click if selector/text not provided."),
+    button: z.enum(["left", "right", "middle"]).optional().default("left").describe("Mouse button."),
+    clickCount: z.number().int().min(1).max(3).optional().default(1).describe("1 for single click, 2 for double click."),
     index: z.number().int().optional().default(0).describe("Match index if multiple elements match."),
     tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
   },
   async (params) => {
     try {
-      if (!params.selector && !params.text) {
-        return errorResult(new Error("Provide either 'selector' or 'text'."));
+      if (!params.selector && !params.text && (params.x == null || params.y == null)) {
+        return errorResult(new Error("Provide 'selector', 'text', or both 'x' and 'y' coordinates."));
       }
       return textResult(await sendCommand("click_element", params));
     } catch (err) {
@@ -625,27 +662,91 @@ server.tool(
   }
 );
 
-// 10. Type text
 server.tool(
-  "type_text",
-  "Fill or type text into an input, textarea, or contenteditable element (compatible with React/Vue/Angular).",
+  "hover_element",
+  "Move/hover the mouse pointer over an element (by selector, visible text, or x/y coordinates) to reveal hover menus or tooltips.",
   {
-    selector: z.string().describe("CSS selector of the input/textarea/contenteditable element."),
-    text: z.string().describe("Text to enter."),
-    clear: z.boolean().optional().default(true).describe("Clear existing value before typing."),
-    pressEnter: z.boolean().optional().default(false).describe("Dispatch Enter key press after typing."),
-    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    selector: z.string().optional().describe("CSS selector of element to hover."),
+    text: z.string().optional().describe("Visible text of element to hover."),
+    x: z.number().optional().describe("Viewport X coordinate."),
+    y: z.number().optional().describe("Viewport Y coordinate."),
+    index: z.number().int().optional().default(0),
+    tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
-      return textResult(await sendCommand("type_text", params));
+      if (!params.selector && !params.text && (params.x == null || params.y == null)) {
+        return errorResult(new Error("Provide 'selector', 'text', or both 'x' and 'y' coordinates."));
+      }
+      return textResult(await sendCommand("hover_element", params));
     } catch (err) {
       return errorResult(err);
     }
   }
 );
 
-// 11. Scroll page
+server.tool(
+  "mouse_action",
+  "Low-level mouse control at (x, y) coordinates or CSS selector: move, down, up, click, dblclick, contextmenu (right-click), or wheel scroll.",
+  {
+    action: z.enum(["move", "down", "up", "click", "dblclick", "contextmenu", "wheel"]).describe("Mouse event action."),
+    x: z.number().optional().describe("Viewport X coordinate."),
+    y: z.number().optional().describe("Viewport Y coordinate."),
+    selector: z.string().optional().describe("Optional CSS selector (uses element center if x/y omitted)."),
+    button: z.enum(["left", "right", "middle"]).optional().default("left"),
+    deltaX: z.number().optional().default(0).describe("Horizontal wheel delta for 'wheel' action."),
+    deltaY: z.number().optional().default(300).describe("Vertical wheel delta for 'wheel' action."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("mouse_action", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  "drag_and_drop",
+  "Drag from a source element/coordinates and drop onto a target element/coordinates (dispatches Pointer, Mouse, and HTML5 Drag events).",
+  {
+    fromSelector: z.string().optional().describe("Source CSS selector."),
+    toSelector: z.string().optional().describe("Destination CSS selector."),
+    fromX: z.number().optional().describe("Source viewport X coordinate."),
+    fromY: z.number().optional().describe("Source viewport Y coordinate."),
+    toX: z.number().optional().describe("Destination viewport X coordinate."),
+    toY: z.number().optional().describe("Destination viewport Y coordinate."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("drag_and_drop", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  "select_option",
+  "Select an option in an HTML <select> dropdown by value, visible label, or index.",
+  {
+    selector: z.string().describe("CSS selector of the <select> element."),
+    value: z.string().optional().describe("Option value attribute."),
+    label: z.string().optional().describe("Visible option text."),
+    index: z.number().int().optional().describe("0-based option index."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("select_option", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
 server.tool(
   "scroll_page",
   "Scroll the page up, down, to top/bottom, or scroll a specific element into view.",
@@ -653,7 +754,7 @@ server.tool(
     direction: z.enum(["down", "up", "top", "bottom"]).optional().default("down"),
     amount: z.number().int().optional().default(600).describe("Pixels to scroll for up/down."),
     selector: z.string().optional().describe("If provided, scroll this element into view."),
-    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
@@ -664,14 +765,13 @@ server.tool(
   }
 );
 
-// 12. Wait for selector
 server.tool(
   "wait_for_selector",
   "Wait until an element matching a CSS selector appears in the DOM.",
   {
     selector: z.string().describe("CSS selector to wait for."),
     timeoutMs: z.number().int().optional().default(10000).describe("Maximum wait time in milliseconds."),
-    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
@@ -683,7 +783,86 @@ server.tool(
   }
 );
 
-// 13. Execute custom JavaScript
+// --- 17-18. Full Keyboard Controls ---
+server.tool(
+  "type_text",
+  "Fill or type text into an input, textarea, or contenteditable element (compatible with React/Vue/Angular).",
+  {
+    selector: z.string().describe("CSS selector of the input/textarea/contenteditable element."),
+    text: z.string().describe("Text to enter."),
+    clear: z.boolean().optional().default(true).describe("Clear existing value before typing."),
+    pressEnter: z.boolean().optional().default(false).describe("Dispatch Enter key press after typing."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("type_text", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  "press_key",
+  "Press any keyboard key or shortcut combination (e.g. Enter, Escape, Tab, ArrowDown, Backspace, or Ctrl+K / Ctrl+A / Shift+Tab).",
+  {
+    key: z.string().describe("Key name (e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Backspace', 'a', 'k')."),
+    ctrl: z.boolean().optional().default(false).describe("Hold Ctrl modifier."),
+    shift: z.boolean().optional().default(false).describe("Hold Shift modifier."),
+    alt: z.boolean().optional().default(false).describe("Hold Alt modifier."),
+    meta: z.boolean().optional().default(false).describe("Hold Meta/Cmd/Win modifier."),
+    selector: z.string().optional().describe("Optional CSS selector to focus before pressing the key."),
+    repeat: z.number().int().min(1).max(20).optional().default(1).describe("Number of times to press the key."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("press_key", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+// --- 19-20. Developer Debugging (Console & Network) ---
+server.tool(
+  "get_console_logs",
+  "Capture and return browser console logs, warnings, and uncaught JS errors from a tab (auto-attaches lightweight listener on first call).",
+  {
+    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    level: z.enum(["all", "log", "info", "warn", "error"]).optional().default("all"),
+    clear: z.boolean().optional().default(false).describe("Clear captured logs after reading."),
+    limit: z.number().int().optional().default(50).describe("Max log entries to return."),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("get_console_logs", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  "get_network_requests",
+  "Capture and return fetch/XHR network requests (URL, method, status, duration, error) from a tab (auto-attaches listener on first call).",
+  {
+    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    failedOnly: z.boolean().optional().default(false).describe("Only return failed requests (status >= 400 or network error)."),
+    clear: z.boolean().optional().default(false).describe("Clear captured requests after reading."),
+    limit: z.number().int().optional().default(50).describe("Max request entries to return."),
+  },
+  async (params) => {
+    try {
+      return textResult(await sendCommand("get_network_requests", params));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+// --- 21. Custom JavaScript ---
 server.tool(
   "execute_script",
   "Execute custom JavaScript code inside a tab's page context and return its JSON-serializable result.",
@@ -700,36 +879,6 @@ server.tool(
   }
 );
 
-// 14. Take screenshot
-server.tool(
-  "take_screenshot",
-  "Capture a PNG screenshot of the currently visible tab so the agent can visually inspect it.",
-  {
-    tabId: z.number().int().optional().describe("Optional tab ID to focus before capturing."),
-  },
-  async (params) => {
-    try {
-      const res = await sendCommand("take_screenshot", params);
-      const base64 = res.dataUrl.replace(/^data:image\/png;base64,/, "");
-      return {
-        content: [
-          {
-            type: "image",
-            data: base64,
-            mimeType: "image/png",
-          },
-          {
-            type: "text",
-            text: `Captured screenshot of tab ${res.tabId}: ${res.title} (${res.url})`,
-          },
-        ],
-      };
-    } catch (err) {
-      return errorResult(err);
-    }
-  }
-);
-
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log("Universal MCP stdio server started");
+log("Universal MCP stdio server v2.0.0 started (21 tools)");

@@ -1,7 +1,7 @@
 {
   "name": "chrome-bridge-mcp",
-  "version": "1.1.0",
-  "description": "Universal Multi-Agent MCP server & local WebSocket hub connecting Antigravity, Claude, Codex, and Cursor to Google Chrome.",
+  "version": "2.0.0",
+  "description": "Universal Multi-Agent MCP server & local WebSocket hub with full mouse/keyboard controls and console/network debugging for Antigravity, Claude, Codex, and Cursor.",
   "type": "module",
   "main": "index.js",
   "bin": {
@@ -13,6 +13,7 @@
   "keywords": [
     "mcp",
     "chrome-extension",
+    "firefox-extension",
     "browser-automation",
     "antigravity",
     "claude",

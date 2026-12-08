@@ -1,4 +1,5 @@
 const api = typeof globalThis.browser !== "undefined" ? globalThis.browser : globalThis.chrome;
+
 const statusBadge = document.getElementById("statusBadge");
 const agentsList = document.getElementById("agentsList");
 const enabledToggle = document.getElementById("enabledToggle");
@@ -6,22 +7,28 @@ const fullAccessToggle = document.getElementById("fullAccessToggle");
 
 const permRead = document.getElementById("permRead");
 const permScreenshot = document.getElementById("permScreenshot");
-const permInteract = document.getElementById("permInteract");
+const permMouse = document.getElementById("permMouse");
+const permKeyboard = document.getElementById("permKeyboard");
 const permNavigate = document.getElementById("permNavigate");
+const permDebug = document.getElementById("permDebug");
 const permScript = document.getElementById("permScript");
 
 const blockBankingToggle = document.getElementById("blockBankingToggle");
 const maskSensitiveToggle = document.getElementById("maskSensitiveToggle");
-const blockedDomainsEl = document.getElementById("blockedDomains");
+const highlightActionsToggle = document.getElementById("highlightActionsToggle");
+const domainModeSelect = document.getElementById("domainModeSelect");
+const domainsLabel = document.getElementById("domainsLabel");
+const domainsTextarea = document.getElementById("domainsTextarea");
 const portInput = document.getElementById("portInput");
+const tokenInput = document.getElementById("tokenInput");
 const savePrivacyBtn = document.getElementById("savePrivacyBtn");
 const reconnectBtn = document.getElementById("reconnectBtn");
 const clearLogBtn = document.getElementById("clearLogBtn");
 const logList = document.getElementById("logList");
 
 let isEditingText = false;
+let latestConfig = null;
 
-// Tab switching
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
@@ -31,16 +38,39 @@ document.querySelectorAll(".tab").forEach((btn) => {
   });
 });
 
-blockedDomainsEl.addEventListener("focus", () => (isEditingText = true));
-blockedDomainsEl.addEventListener("blur", () => (isEditingText = false));
-portInput.addEventListener("focus", () => (isEditingText = true));
-portInput.addEventListener("blur", () => (isEditingText = false));
+[domainsTextarea, portInput, tokenInput].forEach((el) => {
+  el.addEventListener("focus", () => (isEditingText = true));
+  el.addEventListener("blur", () => (isEditingText = false));
+});
 
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+}
+
+function sendMsg(payload, cb) {
+  try {
+    const maybePromise = api.runtime.sendMessage(payload);
+    if (maybePromise && typeof maybePromise.then === "function") {
+      maybePromise.then((resp) => cb && cb(resp)).catch(() => {});
+      return;
+    }
+  } catch {}
+  api.runtime.sendMessage(payload, (resp) => cb && cb(resp));
+}
+
+function updateDomainFieldUI(mode, cfg) {
+  if (mode === "allowlist") {
+    domainsLabel.innerHTML = 'Allowed Domains <span class="hint-inline">(ONLY these sites allowed)</span>';
+    domainsTextarea.placeholder = "localhost\ngithub.com\nnotion.so";
+    if (!isEditingText && cfg) domainsTextarea.value = (cfg.allowedDomains || []).join("\n");
+  } else {
+    domainsLabel.innerHTML = 'Blocked Domains <span class="hint-inline">(one per line)</span>';
+    domainsTextarea.placeholder = "mybank.com\nmail.google.com";
+    if (!isEditingText && cfg) domainsTextarea.value = (cfg.blockedDomains || []).join("\n");
+  }
 }
 
 function renderState(data) {
@@ -50,39 +80,45 @@ function renderState(data) {
     state === "connected" ? "Connected" : state === "paused" ? "Paused" : state === "connecting" ? "Connecting" : "Offline";
 
   const agents = data.connectedAgents || [];
-  if (agents.length === 0) {
-    agentsList.innerHTML = '<span class="chip muted">None</span>';
-  } else {
-    agentsList.innerHTML = agents
-      .map((a) => `<span class="chip">${escapeHtml(a)}</span>`)
-      .join("");
-  }
+  agentsList.innerHTML =
+    agents.length === 0
+      ? '<span class="chip muted">None</span>'
+      : agents.map((a) => `<span class="chip">${escapeHtml(a)}</span>`).join("");
 
   const cfg = data.config || {};
+  latestConfig = cfg;
   const perms = cfg.permissions || {};
   const priv = cfg.privacy || {};
 
   enabledToggle.checked = Boolean(cfg.enabled);
   permRead.checked = Boolean(perms.read);
   permScreenshot.checked = Boolean(perms.screenshot);
-  permInteract.checked = Boolean(perms.interact);
+  permMouse.checked = Boolean(perms.mouse);
+  permKeyboard.checked = Boolean(perms.keyboard);
   permNavigate.checked = Boolean(perms.navigate);
+  permDebug.checked = Boolean(perms.debug);
   permScript.checked = Boolean(perms.script);
 
   fullAccessToggle.checked =
     Boolean(perms.read) &&
     Boolean(perms.screenshot) &&
-    Boolean(perms.interact) &&
+    Boolean(perms.mouse) &&
+    Boolean(perms.keyboard) &&
     Boolean(perms.navigate) &&
+    Boolean(perms.debug) &&
     Boolean(perms.script);
 
   blockBankingToggle.checked = Boolean(priv.blockBankingSites);
   maskSensitiveToggle.checked = Boolean(priv.maskSensitiveData);
+  highlightActionsToggle.checked = Boolean(priv.highlightActions);
 
+  const mode = priv.domainMode === "allowlist" ? "allowlist" : "blocklist";
   if (!isEditingText) {
+    domainModeSelect.value = mode;
     portInput.value = cfg.port || 18923;
-    blockedDomainsEl.value = (cfg.blockedDomains || []).join("\n");
+    tokenInput.value = cfg.token || "";
   }
+  updateDomainFieldUI(domainModeSelect.value, cfg);
 
   const logs = data.activityLog || [];
   logList.innerHTML = "";
@@ -104,78 +140,82 @@ function renderState(data) {
   }
 }
 
-function sendMsg(payload, cb) {
-  try {
-    const maybePromise = api.runtime.sendMessage(payload);
-    if (maybePromise && typeof maybePromise.then === "function") {
-      maybePromise.then((resp) => cb && cb(resp)).catch(() => {});
-      return;
-    }
-  } catch {}
-  api.runtime.sendMessage(payload, (resp) => cb && cb(resp));
-}
-
 function load() {
   sendMsg({ type: "get_state" }, (resp) => {
     if (resp) renderState(resp);
   });
 }
 
-function pushConfig(partial = {}) {
-  const domains = blockedDomainsEl.value
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
+function pushConfig(includeTextFields = false) {
+  const mode = domainModeSelect.value === "allowlist" ? "allowlist" : "blocklist";
   const payload = {
     type: "update_config",
     enabled: enabledToggle.checked,
-    port: Number(portInput.value) || 18923,
     permissions: {
       read: permRead.checked,
       screenshot: permScreenshot.checked,
-      interact: permInteract.checked,
+      mouse: permMouse.checked,
+      keyboard: permKeyboard.checked,
       navigate: permNavigate.checked,
+      debug: permDebug.checked,
       script: permScript.checked,
     },
     privacy: {
       blockBankingSites: blockBankingToggle.checked,
       maskSensitiveData: maskSensitiveToggle.checked,
+      highlightActions: highlightActionsToggle.checked,
+      domainMode: mode,
     },
-    blockedDomains: domains,
-    ...partial,
   };
 
-  sendMsg(payload, () => {
-    setTimeout(load, 250);
-  });
+  if (includeTextFields) {
+    const domains = domainsTextarea.value
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    payload.port = Number(portInput.value) || 18923;
+    payload.token = tokenInput.value.trim();
+    if (mode === "allowlist") payload.allowedDomains = domains;
+    else payload.blockedDomains = domains;
+  }
+
+  sendMsg(payload, () => setTimeout(load, 250));
 }
 
-enabledToggle.addEventListener("change", () => pushConfig());
+enabledToggle.addEventListener("change", () => pushConfig(false));
 
 fullAccessToggle.addEventListener("change", () => {
   const on = fullAccessToggle.checked;
-  permRead.checked = on;
-  permScreenshot.checked = on;
-  permInteract.checked = on;
-  permNavigate.checked = on;
-  permScript.checked = on;
-  pushConfig();
+  [permRead, permScreenshot, permMouse, permKeyboard, permNavigate, permDebug, permScript].forEach(
+    (el) => (el.checked = on)
+  );
+  pushConfig(false);
 });
 
-[permRead, permScreenshot, permInteract, permNavigate, permScript].forEach((el) => {
-  el.addEventListener("change", () => pushConfig());
-});
+[
+  permRead,
+  permScreenshot,
+  permMouse,
+  permKeyboard,
+  permNavigate,
+  permDebug,
+  permScript,
+  blockBankingToggle,
+  maskSensitiveToggle,
+  highlightActionsToggle,
+].forEach((el) => el.addEventListener("change", () => pushConfig(false)));
 
-[blockBankingToggle, maskSensitiveToggle].forEach((el) => {
-  el.addEventListener("change", () => pushConfig());
+domainModeSelect.addEventListener("change", () => {
+  isEditingText = false;
+  updateDomainFieldUI(domainModeSelect.value, latestConfig);
+  pushConfig(false);
 });
 
 savePrivacyBtn.addEventListener("click", () => {
   isEditingText = false;
-  pushConfig();
+  pushConfig(true);
   savePrivacyBtn.textContent = "Saved!";
-  setTimeout(() => (savePrivacyBtn.textContent = "Save"), 1200);
+  setTimeout(() => (savePrivacyBtn.textContent = "Save Settings"), 1200);
 });
 
 reconnectBtn.addEventListener("click", () => {
