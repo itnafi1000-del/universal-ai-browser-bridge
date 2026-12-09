@@ -50,6 +50,7 @@ const BANKING_DOMAIN_PATTERNS = [
 const ACTION_PERMISSION_MAP = {
   status: null,
   list_tabs: "read",
+  page_snapshot: "read",
   get_page_content: "read",
   query_elements: "read",
   take_screenshot: "screenshot",
@@ -62,6 +63,7 @@ const ACTION_PERMISSION_MAP = {
   wait_for_selector: "mouse",
   type_text: "keyboard",
   press_key: "keyboard",
+  batch_actions: "mouse",
   upload_file_direct: "files",
   upload_file_init: "files",
   upload_file_chunk: "files",
@@ -299,6 +301,8 @@ function sendResponse(id, result, error) {
 
 function summarizeParams(params) {
   if (!params) return "";
+  if (Array.isArray(params.steps)) return `${params.steps.length} steps`;
+  if (params.ref) return `ref=${params.ref}`;
   if (Array.isArray(params.filePaths) && params.filePaths.length) return params.filePaths.join(", ");
   if (params.fileName) return params.fileName;
   if (params.url) return params.url;
@@ -647,6 +651,138 @@ async function handleAction(action, params, config) {
       return { id: updated.id, title: updated.title, url: updated.url, status: updated.status };
     }
 
+    case "page_snapshot": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const viewportOnly = params.viewportOnly !== false;
+      const maxElements = Math.min(Number(params.maxElements) || 80, 200);
+      const includeText = params.includeText === true;
+      const maxTextLength = Number(params.maxTextLength) || 1500;
+      const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
+
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [viewportOnly, maxElements, includeText, maxTextLength, maskSensitive],
+        func: (vpOnly, maxEls, withText, maxTxt, shouldMask) => {
+          const refMap = {};
+          const lines = [];
+          let counter = 0;
+
+          const INTERACTIVE =
+            'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="textbox"], [role="combobox"], [contenteditable="true"]';
+
+          const vh = window.innerHeight;
+          const vw = window.innerWidth;
+
+          function isVisible(el) {
+            const st = window.getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) return false;
+            if (vpOnly && (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw)) return false;
+            return true;
+          }
+
+          function collectNodes(root, out) {
+            const matched = root.querySelectorAll(INTERACTIVE);
+            for (const el of matched) out.push(el);
+            const all = root.querySelectorAll("*");
+            for (const el of all) {
+              if (el.shadowRoot) collectNodes(el.shadowRoot, out);
+            }
+          }
+
+          const rawNodes = [];
+          collectNodes(document, rawNodes);
+          const seen = new Set();
+
+          for (const el of rawNodes) {
+            if (seen.has(el) || !isVisible(el)) continue;
+            seen.add(el);
+
+            const tag = el.tagName.toLowerCase();
+            const role =
+              el.getAttribute("role") ||
+              (tag === "a"
+                ? "link"
+                : tag === "button"
+                  ? "button"
+                  : tag === "textarea"
+                    ? "textbox"
+                    : tag === "select"
+                      ? "select"
+                      : tag === "input"
+                        ? el.type === "checkbox"
+                          ? "checkbox"
+                          : el.type === "radio"
+                            ? "radio"
+                            : el.type === "submit" || el.type === "button"
+                              ? "button"
+                              : el.type === "file"
+                                ? "file"
+                                : "textbox"
+                        : el.isContentEditable
+                          ? "textbox"
+                          : tag);
+
+            const type = (el.getAttribute("type") || "").toLowerCase();
+            const isSensitive =
+              shouldMask &&
+              (type === "password" ||
+                /card|cvv|cvc|iban|account|routing|ssn|pin|otp/i.test(
+                  `${el.name || ""} ${el.id || ""} ${el.getAttribute("autocomplete") || ""} ${el.getAttribute("placeholder") || ""}`
+                ));
+
+            const rawLabel =
+              el.getAttribute("aria-label") ||
+              el.innerText ||
+              el.getAttribute("placeholder") ||
+              el.getAttribute("title") ||
+              el.getAttribute("name") ||
+              "";
+            const label = rawLabel.trim().replace(/\s+/g, " ").slice(0, 65);
+
+            let valStr = "";
+            if ("value" in el && el.value && tag !== "button") {
+              const v = isSensitive ? "[REDACTED]" : String(el.value).trim().replace(/\s+/g, " ").slice(0, 40);
+              if (v && v !== label) valStr = ` val="${v}"`;
+            }
+            if ((role === "checkbox" || role === "radio") && el.checked) {
+              valStr += " [checked]";
+            }
+            if (el.disabled) valStr += " [disabled]";
+
+            if (!label && !valStr && role !== "file" && role !== "textbox") continue;
+
+            const ref = `e${++counter}`;
+            refMap[ref] = el;
+            lines.push(`[${ref}] ${role}${label ? ` "${label}"` : ""}${valStr}`);
+            if (counter >= maxEls) break;
+          }
+
+          window.__UAB_REFS__ = refMap;
+
+          let textSummary = "";
+          if (withText) {
+            const rawText = (document.body?.innerText || "").replace(/\n{2,}/g, "\n").trim();
+            textSummary = rawText.length > maxTxt ? rawText.slice(0, maxTxt) + "..." : rawText;
+          }
+
+          return {
+            title: document.title,
+            url: location.href,
+            count: counter,
+            snapshot: lines.join("\n"),
+            text: textSummary || undefined,
+          };
+        },
+      });
+
+      if (maskSensitive && result.text) result.text = maskSensitiveText(result.text);
+      if (maskSensitive && result.snapshot) result.snapshot = maskSensitiveText(result.snapshot);
+      return { tabId: tab.id, ...result };
+    }
+
     case "get_page_content": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
@@ -805,6 +941,7 @@ async function handleAction(action, params, config) {
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
         args: [
+          params.ref || null,
           params.selector || null,
           params.text || null,
           params.x ?? null,
@@ -814,7 +951,7 @@ async function handleAction(action, params, config) {
           params.index || 0,
           highlight,
         ],
-        func: (selector, text, x, y, button, clickCount, index, doHighlight) => {
+        func: (ref, selector, text, x, y, button, clickCount, index, doHighlight) => {
           function flash(el, cx, cy, label) {
             if (!doHighlight) return;
             const box = document.createElement("div");
@@ -825,9 +962,9 @@ async function handleAction(action, params, config) {
               top: `${rect.top - 2}px`,
               width: `${Math.max(rect.width + 4, 18)}px`,
               height: `${Math.max(rect.height + 4, 18)}px`,
-              border: "2px solid #3b82f6",
+              border: "2px solid #111318",
               borderRadius: "6px",
-              boxShadow: "0 0 12px rgba(59,130,246,0.7)",
+              boxShadow: "0 0 10px rgba(17,19,24,0.35)",
               pointerEvents: "none",
               zIndex: "2147483647",
               transition: "opacity 0.25s",
@@ -838,7 +975,7 @@ async function handleAction(action, params, config) {
               position: "absolute",
               top: "-18px",
               left: "0",
-              background: "#2563eb",
+              background: "#111318",
               color: "#fff",
               fontSize: "10px",
               fontFamily: "sans-serif",
@@ -853,7 +990,10 @@ async function handleAction(action, params, config) {
           }
 
           let el = null;
-          if (selector) {
+          if (ref && window.__UAB_REFS__?.[ref]) {
+            el = window.__UAB_REFS__[ref];
+            if (!el.isConnected) return { ok: false, error: `Ref '${ref}' is stale; call page_snapshot again.` };
+          } else if (selector) {
             el = document.querySelectorAll(selector)[index] || null;
           } else if (text) {
             const target = text.trim().toLowerCase();
@@ -881,7 +1021,7 @@ async function handleAction(action, params, config) {
             el = document.elementFromPoint(x, y);
           }
 
-          if (!el) return { ok: false, error: `Element not found (${selector || text || `${x},${y}`})` };
+          if (!el) return { ok: false, error: `Element not found (${ref || selector || text || `${x},${y}`})` };
 
           if (x == null || y == null) {
             el.scrollIntoView({ behavior: "instant", block: "center" });
@@ -934,10 +1074,11 @@ async function handleAction(action, params, config) {
       ensureScriptableUrl(tab.url);
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [params.selector || null, params.text || null, params.x ?? null, params.y ?? null, params.index || 0, highlight],
-        func: (selector, text, x, y, index, doHighlight) => {
+        args: [params.ref || null, params.selector || null, params.text || null, params.x ?? null, params.y ?? null, params.index || 0, highlight],
+        func: (ref, selector, text, x, y, index, doHighlight) => {
           let el = null;
-          if (selector) el = document.querySelectorAll(selector)[index] || null;
+          if (ref && window.__UAB_REFS__?.[ref]) el = window.__UAB_REFS__[ref];
+          else if (selector) el = document.querySelectorAll(selector)[index] || null;
           else if (text) {
             const target = text.trim().toLowerCase();
             el =
@@ -1103,11 +1244,11 @@ async function handleAction(action, params, config) {
       ensureScriptableUrl(tab.url);
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [params.selector, params.value ?? null, params.label ?? null, params.index ?? null],
-        func: (selector, value, label, index) => {
-          const sel = document.querySelector(selector);
+        args: [params.ref || null, params.selector || null, params.value ?? null, params.label ?? null, params.index ?? null],
+        func: (ref, selector, value, label, index) => {
+          const sel = ref && window.__UAB_REFS__?.[ref] ? window.__UAB_REFS__[ref] : selector ? document.querySelector(selector) : null;
           if (!sel || sel.tagName.toLowerCase() !== "select") {
-            return { ok: false, error: `<select> element not found: ${selector}` };
+            return { ok: false, error: `<select> element not found: ${ref || selector}` };
           }
           let targetIdx = -1;
           const opts = Array.from(sel.options);
@@ -1133,10 +1274,16 @@ async function handleAction(action, params, config) {
       ensureScriptableUrl(tab.url);
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [params.selector, params.text, params.clear !== false, Boolean(params.pressEnter), highlight],
-        func: (selector, text, clear, pressEnter, doHighlight) => {
-          const el = document.querySelector(selector);
-          if (!el) return { ok: false, error: `Element not found: ${selector}` };
+        args: [params.ref || null, params.selector || null, params.text, params.clear !== false, Boolean(params.pressEnter), highlight],
+        func: (ref, selector, text, clear, pressEnter, doHighlight) => {
+          let el = null;
+          if (ref && window.__UAB_REFS__?.[ref]) {
+            el = window.__UAB_REFS__[ref];
+            if (!el.isConnected) return { ok: false, error: `Ref '${ref}' is stale; call page_snapshot again.` };
+          } else if (selector) {
+            el = document.querySelector(selector);
+          }
+          if (!el) return { ok: false, error: `Element not found: ${ref || selector}` };
 
           el.scrollIntoView({ behavior: "instant", block: "center" });
           el.focus();
@@ -1202,12 +1349,18 @@ async function handleAction(action, params, config) {
           Boolean(params.shift),
           Boolean(params.alt),
           Boolean(params.meta),
+          params.ref || null,
           params.selector || null,
           params.repeat || 1,
         ],
-        func: (key, ctrlKey, shiftKey, altKey, metaKey, selector, repeat) => {
-          let target = selector ? document.querySelector(selector) : document.activeElement || document.body;
-          if (!target) return { ok: false, error: `Target element not found: ${selector}` };
+        func: (key, ctrlKey, shiftKey, altKey, metaKey, ref, selector, repeat) => {
+          let target =
+            ref && window.__UAB_REFS__?.[ref]
+              ? window.__UAB_REFS__[ref]
+              : selector
+                ? document.querySelector(selector)
+                : document.activeElement || document.body;
+          if (!target) return { ok: false, error: `Target element not found: ${ref || selector}` };
           target.focus?.();
 
           const keyCodeMap = {
@@ -1658,6 +1811,33 @@ async function handleAction(action, params, config) {
       return { tabId: tab.id, ...result };
     }
 
+    case "batch_actions": {
+      const steps = Array.isArray(params.steps) ? params.steps : [];
+      if (steps.length === 0) throw new Error("'steps' array cannot be empty.");
+      const results = [];
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (step.action === "wait") {
+          const ms = Math.min(Math.max(Number(step.ms) || 300, 50), 10000);
+          await new Promise((r) => setTimeout(r, ms));
+          results.push({ step: i + 1, action: "wait", ok: true, ms });
+          continue;
+        }
+        const requiredPerm = ACTION_PERMISSION_MAP[step.action];
+        if (requiredPerm && !config.permissions[requiredPerm]) {
+          throw new Error(`Step ${i + 1} (${step.action}) blocked: permission '${requiredPerm}' disabled.`);
+        }
+        const merged = { ...step, tabId: step.tabId ?? params.tabId };
+        const res = await handleAction(step.action, merged, config);
+        results.push({ step: i + 1, action: step.action, ok: true });
+      }
+      let finalSnapshot = null;
+      if (params.returnSnapshot !== false) {
+        finalSnapshot = await handleAction("page_snapshot", { tabId: params.tabId }, config);
+      }
+      return { completed: results.length, results, snapshot: finalSnapshot };
+    }
+
     case "take_screenshot": {
       const tab = await resolveTab(params.tabId, config);
       if (params.tabId != null) {
@@ -1665,8 +1845,10 @@ async function handleAction(action, params, config) {
         await api.tabs.update(tab.id, { active: true });
         await new Promise((r) => setTimeout(r, 150));
       }
-      const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-      return { tabId: tab.id, title: tab.title, url: tab.url, dataUrl };
+      const fmt = params.format === "png" ? "png" : "jpeg";
+      const opts = fmt === "jpeg" ? { format: "jpeg", quality: Math.min(Math.max(Number(params.quality) || 65, 20), 100) } : { format: "png" };
+      const dataUrl = await api.tabs.captureVisibleTab(tab.windowId, opts);
+      return { tabId: tab.id, title: tab.title, url: tab.url, format: fmt, dataUrl };
     }
 
     default:

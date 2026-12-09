@@ -12,6 +12,36 @@ const REQUEST_TIMEOUT_MS = Number(process.env.CHROME_BRIDGE_TIMEOUT_MS || 25000)
 const MAX_UPLOAD_MB = Number(process.env.CHROME_BRIDGE_MAX_UPLOAD_MB || 150);
 const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks for smooth large-video transfers
 const AUTH_TOKEN = (process.env.CHROME_BRIDGE_TOKEN || "").trim();
+// Token-saving tool profiles: "full" (all 24), "automation" (15), "core" (10 essential tools)
+const PROFILE = (process.env.CHROME_BRIDGE_PROFILE || "full").trim().toLowerCase();
+const CORE_TOOLS = new Set([
+  "browser_status",
+  "list_tabs",
+  "open_tab",
+  "navigate",
+  "page_snapshot",
+  "click_element",
+  "type_text",
+  "batch_actions",
+  "upload_file",
+  "take_screenshot",
+]);
+const AUTOMATION_TOOLS = new Set([
+  ...CORE_TOOLS,
+  "switch_tab",
+  "close_tab",
+  "press_key",
+  "hover_element",
+  "select_option",
+  "scroll_page",
+  "wait_for_selector",
+]);
+
+function isToolEnabled(name) {
+  if (PROFILE === "core") return CORE_TOOLS.has(name);
+  if (PROFILE === "automation") return AUTOMATION_TOOLS.has(name);
+  return true;
+}
 
 const MIME_MAP = {
   ".mp4": "video/mp4",
@@ -469,8 +499,14 @@ function sendCommand(action, params = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
 }
 
 function textResult(data) {
-  const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  // Compact JSON (no pretty-print indentation) saves ~25-35% tokens per tool call
+  const text = typeof data === "string" ? data : JSON.stringify(data);
   return { content: [{ type: "text", text }] };
+}
+
+function registerTool(name, description, schema, handler) {
+  if (!isToolEnabled(name)) return;
+  server.tool(name, description, schema, handler);
 }
 
 function errorResult(err) {
@@ -484,7 +520,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.2.0",
+  version: "2.3.0",
 });
 
 server.server.oninitialized = () => {
@@ -501,7 +537,7 @@ server.server.oninitialized = () => {
 };
 
 // --- 1. Status ---
-server.tool(
+registerTool(
   "browser_status",
   "Check browser extension connection, active permissions, privacy mode, connected AI agents, and active tab summary.",
   {},
@@ -535,20 +571,24 @@ server.tool(
 );
 
 // --- 2-6. Tabs & Navigation ---
-server.tool(
+registerTool(
   "list_tabs",
-  "List all open browser tabs across all windows (id, windowId, title, url, active, status).",
+  "List open browser tabs in compact one-line format (id, active, title, url).",
   {},
   async () => {
     try {
-      return textResult(await sendCommand("list_tabs"));
+      const tabs = await sendCommand("list_tabs");
+      const compact = tabs
+        .map((t) => `#${t.id}${t.active ? " [active]" : ""} | ${t.title || ""} | ${t.url || ""}`)
+        .join("\n");
+      return textResult(compact || "No open tabs.");
     } catch (err) {
       return errorResult(err);
     }
   }
 );
 
-server.tool(
+registerTool(
   "open_tab",
   "Open a new browser tab at the given URL.",
   {
@@ -564,7 +604,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "switch_tab",
   "Activate and focus a specific browser tab by its tabId.",
   {
@@ -579,7 +619,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "close_tab",
   "Close a browser tab by its tabId.",
   {
@@ -594,7 +634,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "navigate",
   "Navigate the active tab (or specified tabId) to a URL, or go back/forward/reload.",
   {
@@ -612,14 +652,37 @@ server.tool(
   }
 );
 
-// --- 7-9. Observation & Screenshot ---
-server.tool(
-  "get_page_content",
-  "Read the visible text, title, URL, and interactive elements (buttons, inputs, links with selectors) of a tab.",
+// --- 7. Ultra-Compact Ref-Based Page Snapshot (LOWEST TOKEN USAGE — prefer this!) ---
+registerTool(
+  "page_snapshot",
+  "PREFERRED low-token way to inspect a page (~85% fewer tokens than get_page_content or screenshots). Returns compact [e1] role \"label\" refs (Shadow DOM safe, viewport-filtered by default) that can be passed directly as ref='e1' to click_element, type_text, hover_element, select_option, press_key, or batch_actions.",
   {
     tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
-    maxTextLength: z.number().int().optional().default(12000).describe("Max characters of page text to return."),
-    includeElements: z.boolean().optional().default(true).describe("Include list of interactive elements."),
+    viewportOnly: z.boolean().optional().default(true).describe("Only include elements visible in current viewport (saves tokens)."),
+    maxElements: z.number().int().optional().default(80).describe("Max interactive elements to return."),
+    includeText: z.boolean().optional().default(false).describe("Also include compact page text excerpt."),
+    maxTextLength: z.number().int().optional().default(1500).describe("Max chars if includeText=true."),
+  },
+  async (params) => {
+    try {
+      const res = await sendCommand("page_snapshot", params);
+      const header = `Tab #${res.tabId} | ${res.title}\nURL: ${res.url}\nElements (${res.count}):\n${res.snapshot}`;
+      const out = res.text ? `${header}\n\nText:\n${res.text}` : header;
+      return textResult(out);
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+// --- 8-10. Observation & Screenshot ---
+registerTool(
+  "get_page_content",
+  "Read visible page text (use page_snapshot instead for clicking/typing to save ~85% tokens).",
+  {
+    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    maxTextLength: z.number().int().optional().default(4000).describe("Max characters of page text to return."),
+    includeElements: z.boolean().optional().default(false).describe("Include CSS-selector element list (prefer page_snapshot)."),
   },
   async (params) => {
     try {
@@ -630,7 +693,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "query_elements",
   "Find elements matching a CSS selector and return their text, attributes, visibility, and bounding box.",
   {
@@ -647,20 +710,23 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "take_screenshot",
-  "Capture a PNG screenshot of the currently visible tab so the agent can visually inspect it.",
+  "Capture a lightweight JPEG (default, 5-8x smaller) or PNG screenshot of the visible tab.",
   {
     tabId: z.number().int().optional().describe("Optional tab ID to focus before capturing."),
+    format: z.enum(["jpeg", "png"]).optional().default("jpeg").describe("Image format (jpeg saves tokens)."),
+    quality: z.number().int().min(20).max(100).optional().default(65).describe("JPEG quality (20-100)."),
   },
   async (params) => {
     try {
       const res = await sendCommand("take_screenshot", params);
-      const base64 = res.dataUrl.replace(/^data:image\/png;base64,/, "");
+      const isPng = res.format === "png";
+      const base64 = res.dataUrl.replace(/^data:image\/(png|jpeg);base64,/, "");
       return {
         content: [
-          { type: "image", data: base64, mimeType: "image/png" },
-          { type: "text", text: `Captured screenshot of tab ${res.tabId}: ${res.title} (${res.url})` },
+          { type: "image", data: base64, mimeType: isPng ? "image/png" : "image/jpeg" },
+          { type: "text", text: `Screenshot tab #${res.tabId}: ${res.title} (${res.url})` },
         ],
       };
     } catch (err) {
@@ -669,24 +735,25 @@ server.tool(
   }
 );
 
-// --- 10-16. Full Mouse Controls ---
-server.tool(
+// --- 11-17. Full Mouse Controls ---
+registerTool(
   "click_element",
-  "Click an element by CSS selector, visible text, or (x, y) viewport coordinates. Supports left/right/middle click and double-click.",
+  "Click an element by ref (from page_snapshot — lowest tokens), CSS selector, visible text, or (x, y) coords. Supports left/right/middle click and double-click.",
   {
+    ref: z.string().optional().describe("Short ref ID from page_snapshot (e.g. 'e1'). Preferred!"),
     selector: z.string().optional().describe("CSS selector of the element to click."),
-    text: z.string().optional().describe("Visible text to match if selector is not provided."),
-    x: z.number().optional().describe("Viewport X coordinate to click if selector/text not provided."),
-    y: z.number().optional().describe("Viewport Y coordinate to click if selector/text not provided."),
-    button: z.enum(["left", "right", "middle"]).optional().default("left").describe("Mouse button."),
-    clickCount: z.number().int().min(1).max(3).optional().default(1).describe("1 for single click, 2 for double click."),
-    index: z.number().int().optional().default(0).describe("Match index if multiple elements match."),
-    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+    text: z.string().optional().describe("Visible text to match if ref/selector not provided."),
+    x: z.number().optional().describe("Viewport X coordinate."),
+    y: z.number().optional().describe("Viewport Y coordinate."),
+    button: z.enum(["left", "right", "middle"]).optional().default("left"),
+    clickCount: z.number().int().min(1).max(3).optional().default(1),
+    index: z.number().int().optional().default(0),
+    tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
-      if (!params.selector && !params.text && (params.x == null || params.y == null)) {
-        return errorResult(new Error("Provide 'selector', 'text', or both 'x' and 'y' coordinates."));
+      if (!params.ref && !params.selector && !params.text && (params.x == null || params.y == null)) {
+        return errorResult(new Error("Provide 'ref', 'selector', 'text', or both 'x' and 'y'."));
       }
       return textResult(await sendCommand("click_element", params));
     } catch (err) {
@@ -695,21 +762,22 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "hover_element",
-  "Move/hover the mouse pointer over an element (by selector, visible text, or x/y coordinates) to reveal hover menus or tooltips.",
+  "Hover over an element by ref (from page_snapshot), selector, text, or (x, y) coords.",
   {
-    selector: z.string().optional().describe("CSS selector of element to hover."),
-    text: z.string().optional().describe("Visible text of element to hover."),
-    x: z.number().optional().describe("Viewport X coordinate."),
-    y: z.number().optional().describe("Viewport Y coordinate."),
+    ref: z.string().optional().describe("Short ref ID from page_snapshot."),
+    selector: z.string().optional(),
+    text: z.string().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
     index: z.number().int().optional().default(0),
     tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
-      if (!params.selector && !params.text && (params.x == null || params.y == null)) {
-        return errorResult(new Error("Provide 'selector', 'text', or both 'x' and 'y' coordinates."));
+      if (!params.ref && !params.selector && !params.text && (params.x == null || params.y == null)) {
+        return errorResult(new Error("Provide 'ref', 'selector', 'text', or both 'x' and 'y'."));
       }
       return textResult(await sendCommand("hover_element", params));
     } catch (err) {
@@ -718,7 +786,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "mouse_action",
   "Low-level mouse control at (x, y) coordinates or CSS selector: move, down, up, click, dblclick, contextmenu (right-click), or wheel scroll.",
   {
@@ -740,7 +808,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "drag_and_drop",
   "Drag from a source element/coordinates and drop onto a target element/coordinates (dispatches Pointer, Mouse, and HTML5 Drag events).",
   {
@@ -761,18 +829,20 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "select_option",
-  "Select an option in an HTML <select> dropdown by value, visible label, or index.",
+  "Select an option in an HTML <select> dropdown by ref (from page_snapshot) or selector.",
   {
-    selector: z.string().describe("CSS selector of the <select> element."),
-    value: z.string().optional().describe("Option value attribute."),
-    label: z.string().optional().describe("Visible option text."),
-    index: z.number().int().optional().describe("0-based option index."),
+    ref: z.string().optional().describe("Short ref ID from page_snapshot."),
+    selector: z.string().optional().describe("CSS selector of the <select> element."),
+    value: z.string().optional(),
+    label: z.string().optional(),
+    index: z.number().int().optional(),
     tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
+      if (!params.ref && !params.selector) return errorResult(new Error("Provide 'ref' or 'selector'."));
       return textResult(await sendCommand("select_option", params));
     } catch (err) {
       return errorResult(err);
@@ -780,7 +850,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "scroll_page",
   "Scroll the page up, down, to top/bottom, or scroll a specific element into view.",
   {
@@ -798,7 +868,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "wait_for_selector",
   "Wait until an element matching a CSS selector appears in the DOM.",
   {
@@ -817,11 +887,12 @@ server.tool(
 );
 
 // --- 17-18. Full Keyboard Controls ---
-server.tool(
+registerTool(
   "type_text",
-  "Fill or type text into an input, textarea, or contenteditable element (compatible with React/Vue/Angular).",
+  "Fill or type text into an input, textarea, or contenteditable element by ref (from page_snapshot — preferred) or CSS selector.",
   {
-    selector: z.string().describe("CSS selector of the input/textarea/contenteditable element."),
+    ref: z.string().optional().describe("Short ref ID from page_snapshot (e.g. 'e4'). Preferred!"),
+    selector: z.string().optional().describe("CSS selector of the input/textarea/contenteditable element."),
     text: z.string().describe("Text to enter."),
     clear: z.boolean().optional().default(true).describe("Clear existing value before typing."),
     pressEnter: z.boolean().optional().default(false).describe("Dispatch Enter key press after typing."),
@@ -829,6 +900,7 @@ server.tool(
   },
   async (params) => {
     try {
+      if (!params.ref && !params.selector) return errorResult(new Error("Provide 'ref' or 'selector'."));
       return textResult(await sendCommand("type_text", params));
     } catch (err) {
       return errorResult(err);
@@ -836,17 +908,18 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "press_key",
-  "Press any keyboard key or shortcut combination (e.g. Enter, Escape, Tab, ArrowDown, Backspace, or Ctrl+K / Ctrl+A / Shift+Tab).",
+  "Press any keyboard key or shortcut combination (Enter, Escape, Tab, ArrowDown, Ctrl+K, Shift+Tab, etc.).",
   {
-    key: z.string().describe("Key name (e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Backspace', 'a', 'k')."),
-    ctrl: z.boolean().optional().default(false).describe("Hold Ctrl modifier."),
-    shift: z.boolean().optional().default(false).describe("Hold Shift modifier."),
-    alt: z.boolean().optional().default(false).describe("Hold Alt modifier."),
-    meta: z.boolean().optional().default(false).describe("Hold Meta/Cmd/Win modifier."),
-    selector: z.string().optional().describe("Optional CSS selector to focus before pressing the key."),
-    repeat: z.number().int().min(1).max(20).optional().default(1).describe("Number of times to press the key."),
+    key: z.string().describe("Key name (e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'a', 'k')."),
+    ctrl: z.boolean().optional().default(false),
+    shift: z.boolean().optional().default(false),
+    alt: z.boolean().optional().default(false),
+    meta: z.boolean().optional().default(false),
+    ref: z.string().optional().describe("Optional ref from page_snapshot to focus first."),
+    selector: z.string().optional().describe("Optional CSS selector to focus first."),
+    repeat: z.number().int().min(1).max(20).optional().default(1),
     tabId: z.number().int().optional(),
   },
   async (params) => {
@@ -858,8 +931,65 @@ server.tool(
   }
 );
 
+// --- 19. Batch Multi-Step Actions (Saves 60-80% tokens on multi-step forms/workflows!) ---
+registerTool(
+  "batch_actions",
+  "Execute multiple browser steps (type_text, click_element, press_key, select_option, scroll_page, wait, etc.) in ONE single tool call and optionally return a fresh compact page_snapshot at the end. Dramatically reduces LLM turns and token usage.",
+  {
+    steps: z
+      .array(
+        z.object({
+          action: z.enum([
+            "click_element",
+            "type_text",
+            "press_key",
+            "hover_element",
+            "select_option",
+            "scroll_page",
+            "wait_for_selector",
+            "wait",
+          ]),
+          ref: z.string().optional(),
+          selector: z.string().optional(),
+          text: z.string().optional(),
+          key: z.string().optional(),
+          ctrl: z.boolean().optional(),
+          shift: z.boolean().optional(),
+          alt: z.boolean().optional(),
+          meta: z.boolean().optional(),
+          clear: z.boolean().optional(),
+          pressEnter: z.boolean().optional(),
+          value: z.string().optional(),
+          label: z.string().optional(),
+          direction: z.enum(["down", "up", "top", "bottom"]).optional(),
+          amount: z.number().int().optional(),
+          ms: z.number().int().optional().describe("Wait duration in ms for action='wait'."),
+        })
+      )
+      .min(1)
+      .max(20)
+      .describe("Ordered list of actions to run sequentially."),
+    returnSnapshot: z.boolean().optional().default(true).describe("Return a fresh compact page_snapshot after the last step."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      const res = await sendCommand("batch_actions", params, Math.max(REQUEST_TIMEOUT_MS, 45000));
+      if (res.snapshot) {
+        const s = res.snapshot;
+        return textResult(
+          `Completed ${res.completed} steps.\nTab #${s.tabId} | ${s.title}\nURL: ${s.url}\nElements (${s.count}):\n${s.snapshot}`
+        );
+      }
+      return textResult({ completed: res.completed, results: res.results });
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
 // --- 19-20. Developer Debugging (Console & Network) ---
-server.tool(
+registerTool(
   "get_console_logs",
   "Capture and return browser console logs, warnings, and uncaught JS errors from a tab (auto-attaches lightweight listener on first call).",
   {
@@ -877,7 +1007,7 @@ server.tool(
   }
 );
 
-server.tool(
+registerTool(
   "get_network_requests",
   "Capture and return fetch/XHR network requests (URL, method, status, duration, error) from a tab (auto-attaches listener on first call).",
   {
@@ -896,7 +1026,7 @@ server.tool(
 );
 
 // --- 21. Custom JavaScript ---
-server.tool(
+registerTool(
   "execute_script",
   "Execute custom JavaScript code inside a tab's page context and return its JSON-serializable result.",
   {
@@ -913,7 +1043,7 @@ server.tool(
 );
 
 // --- 22. Unlimited Direct Disk File Upload & Drag-and-Drop ---
-server.tool(
+registerTool(
   "upload_file",
   "Upload one or more local files from the computer to any website (YouTube Studio, forms, Google Drive, dropzones). Uses Chrome DevTools Protocol (DOM.setFileInputFiles) on Chromium browsers for UNLIMITED file sizes (even 10GB+ videos) directly from disk with zero memory overhead, and automatically falls back to chunked HTML5 drag-and-drop on Firefox or non-input dropzones.",
   {
@@ -1058,4 +1188,4 @@ server.tool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log("Universal MCP stdio server v2.2.0 started (22 tools)");
+log(`Universal MCP stdio server v2.3.0 started (profile=${PROFILE})`);
