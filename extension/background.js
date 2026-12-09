@@ -1995,14 +1995,26 @@ async function handleAction(action, params, config) {
 
           async function openContactChat(name) {
             const target = name.trim().toLowerCase();
+            function realClick(node) {
+              const r = node.getBoundingClientRect();
+              const cx = Math.round(r.left + r.width / 2);
+              const cy = Math.round(r.top + r.height / 2);
+              const opts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0 };
+              node.dispatchEvent(new PointerEvent("pointerdown", opts));
+              node.dispatchEvent(new MouseEvent("mousedown", opts));
+              node.dispatchEvent(new PointerEvent("pointerup", opts));
+              node.dispatchEvent(new MouseEvent("mouseup", opts));
+              node.click();
+            }
+
             // 1. Check already-visible chat list first
             const items = getChatItems();
             const direct = items.find((el) => (el.innerText || "").toLowerCase().includes(target));
             if (direct) {
-              const clickTarget = direct.querySelector("a, [role='link'], [role='button']") || direct;
+              const clickTarget = direct.querySelector("span[title], a, [role='link'], [role='button']") || direct;
               clickTarget.scrollIntoView({ behavior: "instant", block: "center" });
-              clickTarget.click();
-              await sleep(450);
+              realClick(clickTarget);
+              await sleep(550);
               return true;
             }
             // 2. Use platform search bar
