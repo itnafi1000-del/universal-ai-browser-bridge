@@ -72,7 +72,23 @@ h1 {
 }
 
 .status-pill.connected .dot {
-  background: #22c55e;
+  background: #3b82f6;
+}
+
+.status-pill.working {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #dc2626;
+}
+
+.status-pill.working .dot {
+  background: #ffffff;
+  animation: pulseDot 0.9s infinite;
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
 }
 
 .status-pill.connecting {

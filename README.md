@@ -1,11 +1,11 @@
 <div align="center">
 
-# 🌐 Universal AI Browser Bridge (v2.4)
+# 🌐 Universal AI Browser Bridge (v2.5)
 
-**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, always-on, permission-controlled access to your real browser (Auto-Diff Snapshots, Stable Refs, Batch Actions, full Mouse & Keyboard controls, UNLIMITED-size File Upload, and Console/Network debugging).**
+**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, always-on, permission-controlled access to your real browser (Live Red/Blue Border & Animated AI Cursor, Auto-Diff Snapshots, Batch Actions, full Mouse & Keyboard controls, UNLIMITED-size File Upload, and Console/Network debugging).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-2.4.0-111318)](#whats-new-in-v24)
+[![Version](https://img.shields.io/badge/Version-2.5.0-111318)](#whats-new-in-v25)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#step-3-install-the-browser-extension)
 [![MCP Tools](https://img.shields.io/badge/MCP%20Tools-24%20Tools-8B5CF6)](#complete-mcp-tool-reference-24-tools)
@@ -15,9 +15,13 @@
 
 ---
 
-## ✨ What's New in v2.4 (Auto-Diff & Ultra-Low Token Engine — 80–92% Fewer Tokens)
+## ✨ What's New in v2.5 (Live Visual Safety Overlay & AI Cursor)
 
-- **🔥 Auto-Diff on Click & Stable Refs:** Clicking any button (`click_element`) automatically returns **ONLY the newly appeared elements** (e.g., `+ [e12] menuitem "Upload videos"` + `(42 unchanged)`) while keeping existing `e1`/`e2` refs stable — eliminating redundant `page_snapshot` turns AND preserving LLM Prompt Cache!
+- **🔴/🔵 Live Viewport Border & Status Pill:** Never accidentally click while the AI is working!
+  - **Red Border (`#ef4444`) + `● AI WORKING` + red `RUN` toolbar badge:** AI is actively interacting with the page.
+  - **Blue Border (`#2563eb`) + `● AI READY` + blue `ON` toolbar badge:** AI is idle — safe for you to click!
+- **🖱️ Animated Live AI Mouse Cursor:** Smoothly glides to the exact `(x, y)` point where the AI clicks or types, with a click ripple animation (`pointer-events: none` so it never blocks your own mouse).
+- **🔥 Auto-Diff on Click & Stable Refs (80–92% Fewer Tokens):** Clicking any button (`click_element`) automatically returns **ONLY the newly appeared elements** (e.g., `+ [e12] menuitem "Upload videos"` + `(42 unchanged)`) while keeping existing `e1`/`e2` refs stable — eliminating redundant `page_snapshot` turns AND preserving LLM Prompt Cache!
 - **🚀 Auto-Snapshot on `open_tab` & `navigate`:** Opening or navigating to a page immediately returns its initial compact clickable element list in the **same turn** (no extra snapshot call needed).
 - **⚡ Ref-Based `page_snapshot` (Playwright MCP / Browser-Use Pattern):** Instead of dumping raw HTML or massive JSON, `page_snapshot` returns an ultra-compact viewport-filtered outline (`[e1] button "Create"`, `[e4] textbox "Title"`, Shadow DOM safe) — **~85% fewer tokens** and zero selector hallucinations. Pass `ref: "e1"` directly to `click_element`, `type_text`, `hover_element`, `select_option`, or `press_key`!
 - **🔗 `batch_actions` (Multi-Step in 1 Turn):** Run up to 20 sequential browser actions (`type_text`, `click_element`, `press_key`, `wait`, etc.) in **one single MCP tool call** and get a fresh compact snapshot at the end — cuts multi-step workflow token spend by **60–80%**.

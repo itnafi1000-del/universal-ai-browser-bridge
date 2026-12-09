@@ -86,10 +86,22 @@ function updateDomainFieldUI(mode, cfg) {
 }
 
 function renderState(data) {
-  const state = data.state || "disconnected";
+  const state = data.isWorking ? "working" : data.state || "disconnected";
   statusBadge.className = `status-pill ${state}`;
   statusText.textContent =
-    state === "connected" ? "ONLINE" : state === "paused" ? "PAUSED" : state === "connecting" ? "SYNCING" : "OFFLINE";
+    state === "working"
+      ? `WORKING`
+      : state === "connected"
+        ? "READY"
+        : state === "paused"
+          ? "PAUSED"
+          : state === "connecting"
+            ? "SYNCING"
+            : "OFFLINE";
+  statusBadge.title =
+    state === "working" && data.currentAction
+      ? `AI is running: ${data.currentAction}`
+      : "Click to reconnect";
 
   const agents = data.connectedAgents || [];
   agentsList.innerHTML =
@@ -259,4 +271,4 @@ clearLogBtn.addEventListener("click", () => {
 });
 
 load();
-setInterval(load, 2000);
+setInterval(load, 800);

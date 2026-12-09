@@ -86,6 +86,8 @@ let pingTimer = null;
 let reconnectTimer = null;
 let connectionState = "disconnected";
 let connectedAgents = [];
+let isWorking = false;
+let currentAction = "";
 
 async function getConfig() {
   const stored = await api.storage.local.get([
@@ -132,9 +134,12 @@ async function addLog(agentName, action, detail, ok = true) {
 
 function updateBadge(state) {
   connectionState = state;
-  if (state === "connected") {
+  if (state === "working") {
+    api.action.setBadgeText({ text: "RUN" });
+    api.action.setBadgeBackgroundColor({ color: "#dc2626" });
+  } else if (state === "connected") {
     api.action.setBadgeText({ text: "ON" });
-    api.action.setBadgeBackgroundColor({ color: "#16a34a" });
+    api.action.setBadgeBackgroundColor({ color: "#2563eb" });
   } else if (state === "paused") {
     api.action.setBadgeText({ text: "OFF" });
     api.action.setBadgeBackgroundColor({ color: "#64748b" });
@@ -254,16 +259,53 @@ async function connect() {
         return;
       }
 
+      const isVisualAction =
+        msg.action !== "status" &&
+        msg.action !== "list_tabs" &&
+        msg.action !== "upload_file_init" &&
+        msg.action !== "upload_file_chunk";
+      let overlayTabId = null;
+
       try {
+        if (isVisualAction) {
+          isWorking = true;
+          currentAction = msg.action;
+          updateBadge("working");
+          if (cfg.privacy?.highlightActions) {
+            try {
+              const t = await resolveTab(msg.params?.tabId, cfg);
+              if (t && !/^(chrome|chrome-extension|edge|brave|opera|vivaldi|arc|moz-extension|about|devtools):/i.test(t.url || "")) {
+                overlayTabId = t.id;
+                await setPageOverlay(t.id, "working", `${agentName}: ${msg.action}`);
+              }
+            } catch {}
+          }
+        }
+
         const result = await handleAction(msg.action, msg.params || {}, cfg);
         sendResponse(msg.id, result, null);
         if (msg.action !== "upload_file_init" && msg.action !== "upload_file_chunk") {
           await addLog(agentName, msg.action, summarizeParams(msg.params), true);
         }
+        // If open_tab or navigate created/updated a tab, show idle blue border on that tab too
+        if (isVisualAction && cfg.privacy?.highlightActions && (result?.tabId || result?.id)) {
+          overlayTabId = result.tabId || result.id;
+        }
       } catch (err) {
         const errMsg = err?.message || String(err);
         sendResponse(msg.id, null, errMsg);
         await addLog(agentName, msg.action, errMsg, false);
+      } finally {
+        if (isVisualAction) {
+          isWorking = false;
+          currentAction = "";
+          if (ws && ws.readyState === WebSocket.OPEN) updateBadge("connected");
+          if (overlayTabId && cfg.privacy?.highlightActions) {
+            try {
+              await setPageOverlay(overlayTabId, "idle", "AI Ready — Safe to click");
+            } catch {}
+          }
+        }
       }
     }
   };
@@ -431,6 +473,155 @@ function waitForTabLoad(tabId, timeoutMs = 15000) {
     }
     api.tabs.onUpdated.addListener(listener);
   });
+}
+
+async function setPageOverlay(tabId, mode, label = "", coords = null) {
+  try {
+    await api.scripting.executeScript({
+      target: { tabId },
+      args: [mode, label, coords],
+      func: (overlayMode, text, pt) => {
+        const ID = "__uab_live_overlay__";
+        let host = document.getElementById(ID);
+        if (overlayMode === "off") {
+          if (host) host.remove();
+          return;
+        }
+        if (!host) {
+          host = document.createElement("div");
+          host.id = ID;
+          Object.assign(host.style, {
+            position: "fixed",
+            inset: "0",
+            pointerEvents: "none",
+            zIndex: "2147483647",
+          });
+          const shadow = host.attachShadow({ mode: "open" });
+          shadow.innerHTML = `
+            <style>
+              .frame {
+                position: fixed;
+                inset: 0;
+                pointer-events: none;
+                box-sizing: border-box;
+                transition: border-color 0.2s ease, box-shadow 0.2s ease;
+              }
+              .frame.working {
+                border: 4px solid #ef4444;
+                box-shadow: inset 0 0 26px rgba(239, 68, 68, 0.34);
+              }
+              .frame.idle {
+                border: 3px solid #2563eb;
+                box-shadow: inset 0 0 16px rgba(37, 99, 235, 0.2);
+              }
+              .pill {
+                position: fixed;
+                top: 10px;
+                right: 12px;
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                font: 600 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                padding: 6px 11px;
+                border-radius: 999px;
+                color: #ffffff;
+                box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+                letter-spacing: 0.2px;
+                transition: background 0.2s ease;
+              }
+              .pill.working { background: #dc2626; }
+              .pill.idle { background: #2563eb; }
+              .dot {
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                background: #ffffff;
+              }
+              .pill.working .dot {
+                animation: uabPulse 0.9s infinite;
+              }
+              @keyframes uabPulse {
+                0%, 100% { opacity: 1; transform: scale(1); }
+                50% { opacity: 0.35; transform: scale(0.75); }
+              }
+              .cursor {
+                position: fixed;
+                top: 0;
+                left: 0;
+                pointer-events: none;
+                transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+                opacity: 0;
+                will-change: transform;
+              }
+              .cursor.visible { opacity: 1; }
+              .cursor-tag {
+                position: absolute;
+                left: 16px;
+                top: 14px;
+                background: #dc2626;
+                color: #fff;
+                font: 700 9.5px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                padding: 2px 5px;
+                border-radius: 4px;
+                white-space: nowrap;
+                box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+              }
+              .ripple {
+                position: fixed;
+                width: 28px;
+                height: 28px;
+                margin-left: -14px;
+                margin-top: -14px;
+                border-radius: 50%;
+                border: 2.5px solid #ef4444;
+                pointer-events: none;
+                animation: uabRipple 0.55s ease-out forwards;
+              }
+              @keyframes uabRipple {
+                0% { transform: scale(0.35); opacity: 0.95; }
+                100% { transform: scale(1.9); opacity: 0; }
+              }
+            </style>
+            <div class="frame idle" id="uabFrame"></div>
+            <div class="pill idle" id="uabPill"><span class="dot"></span><span id="uabText">AI Ready</span></div>
+            <div class="cursor" id="uabCursor">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="#dc2626" stroke="#ffffff" stroke-width="1.8">
+                <path d="M4 3l7.2 18 2.4-6.4L20 12.2 4 3z"></path>
+              </svg>
+              <span class="cursor-tag" id="uabCursorTag">AI</span>
+            </div>
+          `;
+          document.documentElement.appendChild(host);
+        }
+
+        const shadow = host.shadowRoot;
+        const frame = shadow.getElementById("uabFrame");
+        const pill = shadow.getElementById("uabPill");
+        const txt = shadow.getElementById("uabText");
+        const cursor = shadow.getElementById("uabCursor");
+        const cursorTag = shadow.getElementById("uabCursorTag");
+
+        const cls = overlayMode === "working" ? "working" : "idle";
+        frame.className = `frame ${cls}`;
+        pill.className = `pill ${cls}`;
+        if (text) txt.textContent = text;
+
+        if (pt && typeof pt.x === "number" && typeof pt.y === "number") {
+          cursor.classList.add("visible");
+          cursor.style.transform = `translate(${Math.round(pt.x)}px, ${Math.round(pt.y)}px)`;
+          if (pt.label) cursorTag.textContent = pt.label;
+          if (pt.click) {
+            const rip = document.createElement("div");
+            rip.className = "ripple";
+            rip.style.left = `${Math.round(pt.x)}px`;
+            rip.style.top = `${Math.round(pt.y)}px`;
+            shadow.appendChild(rip);
+            setTimeout(() => rip.remove(), 600);
+          }
+        }
+      },
+    });
+  } catch {}
 }
 
 async function runInMainWorld(tabId, func, args = []) {
@@ -992,6 +1183,23 @@ async function handleAction(action, params, config) {
         func: (ref, selector, text, x, y, button, clickCount, index, doHighlight) => {
           function flash(el, cx, cy, label) {
             if (!doHighlight) return;
+            // Move live AI cursor + fire ripple if overlay exists
+            const ov = document.getElementById("__uab_live_overlay__")?.shadowRoot;
+            if (ov) {
+              const cur = ov.getElementById("uabCursor");
+              const ctag = ov.getElementById("uabCursorTag");
+              if (cur) {
+                cur.classList.add("visible");
+                cur.style.transform = `translate(${Math.round(cx)}px, ${Math.round(cy)}px)`;
+              }
+              if (ctag) ctag.textContent = label;
+              const rip = document.createElement("div");
+              rip.className = "ripple";
+              rip.style.left = `${Math.round(cx)}px`;
+              rip.style.top = `${Math.round(cy)}px`;
+              ov.appendChild(rip);
+              setTimeout(() => rip.remove(), 600);
+            }
             const box = document.createElement("div");
             const rect = el ? el.getBoundingClientRect() : { left: cx - 12, top: cy - 12, width: 24, height: 24 };
             Object.assign(box.style, {
@@ -1000,9 +1208,9 @@ async function handleAction(action, params, config) {
               top: `${rect.top - 2}px`,
               width: `${Math.max(rect.width + 4, 18)}px`,
               height: `${Math.max(rect.height + 4, 18)}px`,
-              border: "2px solid #111318",
+              border: "2px solid #ef4444",
               borderRadius: "6px",
-              boxShadow: "0 0 10px rgba(17,19,24,0.35)",
+              boxShadow: "0 0 12px rgba(239,68,68,0.45)",
               pointerEvents: "none",
               zIndex: "2147483647",
               transition: "opacity 0.25s",
@@ -1013,7 +1221,7 @@ async function handleAction(action, params, config) {
               position: "absolute",
               top: "-18px",
               left: "0",
-              background: "#111318",
+              background: "#dc2626",
               color: "#fff",
               fontSize: "10px",
               fontFamily: "sans-serif",
@@ -1023,8 +1231,8 @@ async function handleAction(action, params, config) {
             });
             box.appendChild(tag);
             document.documentElement.appendChild(box);
-            setTimeout(() => (box.style.opacity = "0"), 300);
-            setTimeout(() => box.remove(), 550);
+            setTimeout(() => (box.style.opacity = "0"), 320);
+            setTimeout(() => box.remove(), 580);
           }
 
           let el = null;
@@ -1335,6 +1543,18 @@ async function handleAction(action, params, config) {
 
           if (doHighlight) {
             const rect = el.getBoundingClientRect();
+            const cx = Math.round(rect.left + rect.width / 2);
+            const cy = Math.round(rect.top + rect.height / 2);
+            const ov = document.getElementById("__uab_live_overlay__")?.shadowRoot;
+            if (ov) {
+              const cur = ov.getElementById("uabCursor");
+              const ctag = ov.getElementById("uabCursorTag");
+              if (cur) {
+                cur.classList.add("visible");
+                cur.style.transform = `translate(${cx}px, ${cy}px)`;
+              }
+              if (ctag) ctag.textContent = "AI: type";
+            }
             const box = document.createElement("div");
             Object.assign(box.style, {
               position: "fixed",
@@ -1342,7 +1562,7 @@ async function handleAction(action, params, config) {
               top: `${rect.top - 2}px`,
               width: `${rect.width + 4}px`,
               height: `${rect.height + 4}px`,
-              border: "2px solid #8b5cf6",
+              border: "2px solid #ef4444",
               borderRadius: "6px",
               pointerEvents: "none",
               zIndex: "2147483647",
@@ -1911,7 +2131,7 @@ api.runtime.onMessage.addListener((msg, _sender, sendResp) => {
     if (msg.type === "get_state") {
       const config = await getConfig();
       const { activityLog = [] } = await api.storage.local.get("activityLog");
-      sendResp({ state: connectionState, connectedAgents, config, activityLog });
+      sendResp({ state: connectionState, isWorking, currentAction, connectedAgents, config, activityLog });
     } else if (msg.type === "update_config") {
       const current = await getConfig();
       const nextEnabled = msg.enabled !== undefined ? msg.enabled : current.enabled;
