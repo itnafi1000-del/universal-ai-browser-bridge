@@ -532,7 +532,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.7.0",
+  version: "2.8.0",
 });
 
 server.server.oninitialized = () => {
@@ -1322,6 +1322,36 @@ registerTool(
   }
 );
 
+// --- 27. Browser Utilities (History, Bookmarks, Zoom, Window Management) ---
+registerTool(
+  "browser_utility",
+  "A-to-Z browser utilities: search browsing history ('history_search'), search/add bookmarks ('bookmarks_search', 'bookmark_add'), set tab zoom ('set_zoom'), resize/maximize/minimize window ('window_state'), or open a new window ('new_window').",
+  {
+    action: z.enum(["history_search", "bookmarks_search", "bookmark_add", "set_zoom", "window_state", "new_window"]),
+    query: z.string().optional().describe("Search query for history_search or bookmarks_search."),
+    url: z.string().optional().describe("URL for bookmark_add or new_window."),
+    title: z.string().optional().describe("Title for bookmark_add."),
+    zoom: z.number().min(0.25).max(3.0).optional().describe("Zoom factor for set_zoom (e.g. 1.0, 0.8, 1.25)."),
+    state: z.enum(["normal", "minimized", "maximized", "fullscreen"]).optional(),
+    width: z.number().int().optional(),
+    height: z.number().int().optional(),
+    limit: z.number().int().optional().default(15),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      const res = await sendCommand("browser_utility", params);
+      if ((params.action === "history_search" || params.action === "bookmarks_search") && Array.isArray(res)) {
+        const lines = res.map((i, idx) => `${idx + 1}. ${i.title || "(untitled)"} | ${i.url}`).join("\n");
+        return textResult(lines || "No matches found.");
+      }
+      return textResult(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Universal MCP stdio server v2.7.0 started (profile=${PROFILE})`);
+log(`Universal MCP stdio server v2.8.0 started (profile=${PROFILE})`);

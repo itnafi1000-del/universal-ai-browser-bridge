@@ -1,22 +1,23 @@
 <div align="center">
 
-# 🌐 Universal AI Browser Bridge (v2.7)
+# 🌐 Universal AI Browser Bridge (v2.8)
 
-**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, always-on, permission-controlled access to your real browser (WhatsApp/Messenger/Telegram Chat Automation, Live Red/Blue Border & AI Cursor, Auto-Diff Snapshots, Batch Actions, full Mouse & Keyboard controls, UNLIMITED File Upload & Download Control, and Console/Network debugging).**
+**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, A-to-Z, permission-controlled access to your real browser (WhatsApp/Messenger/Telegram Chat, Live Red/Blue Border & AI Cursor, Auto-Diff Snapshots, Batch Actions, full Mouse & Keyboard, UNLIMITED File Upload & Downloads, History/Bookmarks/Window/Zoom, and Console/Network debugging).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-2.7.0-111318)](#whats-new-in-v27)
+[![Version](https://img.shields.io/badge/Version-2.8.0-111318)](#whats-new-in-v28)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#step-3-install-the-browser-extension)
-[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-26%20Tools-8B5CF6)](#complete-mcp-tool-reference-26-tools)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-27%20Tools-8B5CF6)](#complete-mcp-tool-reference-27-tools)
 [![Multi-Agent Hub](https://img.shields.io/badge/Multi--Agent-Simultaneous%20Hub-16A34A)](#architecture)
 
 </div>
 
 ---
 
-## ✨ What's New in v2.7 (WhatsApp, Messenger & Telegram Chat Automation)
+## ✨ What's New in v2.8 (Complete A-to-Z Browser Control)
 
+- **🧭 Browser Utilities (`browser_utility`):** Search browsing history (`history_search`), search or add bookmarks (`bookmarks_search`, `bookmark_add`), adjust tab zoom (`set_zoom`), resize/maximize/minimize windows (`window_state`), and open new browser windows (`new_window`).
 - **💬 Messaging Apps Engine (`chat_app`):** Dedicated Lexical/Draft.js-safe automation for **WhatsApp Web**, **Messenger**, and **Telegram Web** — `open`, `list_chats`, `open_chat`, `read_messages` (`[IN]`/`[OUT]`), `send_message` (supports `dryRun: true` preview), and `send_file` (unlimited local media/file sending). Toggleable anytime via **Dashboard → PRIVACY → Allow Messaging Apps**.
 - **⬇️ Full Download Control (`manage_downloads`):** Start silent downloads from any URL, list recent/active downloads in compact 1-line format, `wait` for completion to retrieve the exact saved file path on disk, or `pause`/`resume`/`cancel`/`show`/`erase` downloads — controlled via the Dashboard **FILES** toggle.
 - **🔴/🔵 Live Viewport Border & Status Pill:** Never accidentally click while the AI is working!
@@ -243,7 +244,7 @@ Click the extension icon anytime to manage permissions in real time:
 
 ---
 
-## 🧰 Complete MCP Tool Reference (26 Tools)
+## 🧰 Complete MCP Tool Reference (27 Tools)
 
 | Tool | Permission Group | Description |
 | --- | --- | --- |
@@ -266,6 +267,7 @@ Click the extension icon anytime to manage permissions in real time:
 | `upload_file` | Files | Attach unlimited-size local files directly from disk via CDP (Shadow DOM safe for YouTube Studio) with automatic chunked HTML5 drag-and-drop fallback |
 | `manage_downloads` | Files | Download URLs, list downloads, wait for completion (returns exact local file path), pause/resume/cancel/show/erase |
 | `chat_app` | Keys/Privacy | Automate WhatsApp Web, Messenger & Telegram Web (`open`, `list_chats`, `open_chat`, `read_messages`, `send_message`, `send_file`) |
+| `browser_utility` | Nav/Read | Search history & bookmarks, add bookmarks, set zoom, resize/maximize/minimize/open windows |
 | `open_tab` | Navigate | Open a new tab and wait for load |
 | `switch_tab` | Navigate | Focus a tab and its browser window |
 | `close_tab` | Navigate | Close a tab by `tabId` |

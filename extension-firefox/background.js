@@ -71,6 +71,7 @@ const ACTION_PERMISSION_MAP = {
   upload_file_commit: "files",
   manage_downloads: "files",
   chat_app: "keyboard",
+  browser_utility: "navigate",
   open_tab: "navigate",
   switch_tab: "navigate",
   close_tab: "navigate",
@@ -266,6 +267,7 @@ async function connect() {
         msg.action !== "status" &&
         msg.action !== "list_tabs" &&
         msg.action !== "manage_downloads" &&
+        msg.action !== "browser_utility" &&
         msg.action !== "upload_file_init" &&
         msg.action !== "upload_file_chunk";
       let overlayTabId = null;
@@ -2149,6 +2151,65 @@ async function handleAction(action, params, config) {
         for (const m of result.messages) m.text = maskSensitiveText(m.text);
       }
       return { tabId: tab.id, ...result };
+    }
+
+    case "browser_utility": {
+      const op = params.action;
+      if (op === "history_search") {
+        if (!config.permissions?.read) throw new Error("Permission 'read' is disabled.");
+        const items = await api.history.search({
+          text: params.query || "",
+          maxResults: Math.min(Number(params.limit) || 15, 50),
+        });
+        return items.map((h) => ({
+          title: h.title || "",
+          url: isDomainBlocked(h.url, config) ? "[PROTECTED SITE]" : h.url,
+          visitCount: h.visitCount,
+          lastVisitTime: h.lastVisitTime ? new Date(h.lastVisitTime).toISOString() : undefined,
+        }));
+      }
+      if (op === "bookmarks_search") {
+        if (!config.permissions?.read) throw new Error("Permission 'read' is disabled.");
+        const items = await api.bookmarks.search(params.query || "http");
+        return items
+          .filter((b) => b.url)
+          .slice(0, Math.min(Number(params.limit) || 20, 50))
+          .map((b) => ({ id: b.id, title: b.title || "", url: b.url }));
+      }
+      if (op === "bookmark_add") {
+        const tab = params.url ? null : await resolveTab(params.tabId, config);
+        const created = await api.bookmarks.create({
+          title: params.title || tab?.title || params.url,
+          url: params.url || tab?.url,
+        });
+        return { ok: true, id: created.id, title: created.title, url: created.url };
+      }
+      if (op === "set_zoom") {
+        const tab = await resolveTab(params.tabId, config);
+        const factor = Math.min(Math.max(Number(params.zoom) || 1.0, 0.25), 3.0);
+        await api.tabs.setZoom(tab.id, factor);
+        return { ok: true, tabId: tab.id, zoom: factor };
+      }
+      if (op === "window_state") {
+        const tab = await resolveTab(params.tabId, config);
+        const upd = {};
+        if (params.state) upd.state = params.state; // normal | minimized | maximized | fullscreen
+        if (params.width) upd.width = Number(params.width);
+        if (params.height) upd.height = Number(params.height);
+        const win = await api.windows.update(tab.windowId, upd);
+        return { ok: true, windowId: win.id, state: win.state, width: win.width, height: win.height };
+      }
+      if (op === "new_window") {
+        const opts = { focused: true };
+        if (params.url) {
+          const blockReason = isDomainBlocked(params.url, config);
+          if (blockReason) throw new Error(`${blockReason}: ${params.url}`);
+          opts.url = params.url;
+        }
+        const win = await api.windows.create(opts);
+        return { ok: true, windowId: win.id, tabs: win.tabs?.length || 1 };
+      }
+      throw new Error(`Unknown browser_utility action: ${op}`);
     }
 
     case "manage_downloads": {
