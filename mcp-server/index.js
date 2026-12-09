@@ -18,6 +18,8 @@ const CORE_TOOLS = new Set([
   "browser_status",
   "list_tabs",
   "open_tab",
+  "switch_tab",
+  "close_tab",
   "navigate",
   "page_snapshot",
   "click_element",
