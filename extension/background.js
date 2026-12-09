@@ -1314,7 +1314,7 @@ async function handleAction(action, params, config) {
       if (!result.ok) throw new Error(result.error);
       let diff = null;
       if (params.autoDiff !== false && !params._inBatch && config.permissions?.read) {
-        await new Promise((r) => setTimeout(r, 220));
+        await new Promise((r) => setTimeout(r, 120));
         try {
           diff = await handleAction("page_snapshot", { tabId: tab.id, diffOnly: true, viewportOnly: true }, config);
         } catch {}
@@ -1694,13 +1694,13 @@ async function handleAction(action, params, config) {
           if (selector) {
             const el = document.querySelector(selector);
             if (!el) return { ok: false, error: `Element not found: ${selector}` };
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            el.scrollIntoView({ behavior: "instant", block: "center" });
             return { ok: true, scrolledTo: selector };
           }
-          if (direction === "top") window.scrollTo({ top: 0, behavior: "smooth" });
-          else if (direction === "bottom") window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
-          else if (direction === "up") window.scrollBy({ top: -Math.abs(amount), behavior: "smooth" });
-          else window.scrollBy({ top: Math.abs(amount), behavior: "smooth" });
+          if (direction === "top") window.scrollTo({ top: 0, behavior: "instant" });
+          else if (direction === "bottom") window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" });
+          else if (direction === "up") window.scrollBy({ top: -Math.abs(amount), behavior: "instant" });
+          else window.scrollBy({ top: Math.abs(amount), behavior: "instant" });
           return { ok: true, scrollY: Math.round(window.scrollY), scrollHeight: document.body.scrollHeight };
         },
       });
@@ -2112,7 +2112,7 @@ async function handleAction(action, params, config) {
       if (params.tabId != null) {
         await api.windows.update(tab.windowId, { focused: true });
         await api.tabs.update(tab.id, { active: true });
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 80));
       }
       const fmt = params.format === "png" ? "png" : "jpeg";
       const opts = fmt === "jpeg" ? { format: "jpeg", quality: Math.min(Math.max(Number(params.quality) || 65, 20), 100) } : { format: "png" };
