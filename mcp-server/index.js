@@ -484,7 +484,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.1.0",
+  version: "2.2.0",
 });
 
 server.server.oninitialized = () => {
@@ -912,43 +912,91 @@ server.tool(
   }
 );
 
-// --- 22. Local File Upload & Drag-and-Drop ---
+// --- 22. Unlimited Direct Disk File Upload & Drag-and-Drop ---
 server.tool(
   "upload_file",
-  "Upload a local file from the user's computer to a website (YouTube Studio, forms, dropzones) via <input type='file'> or HTML5 drag-and-drop. Streams in 2MB chunks to support videos and images.",
+  "Upload one or more local files from the computer to any website (YouTube Studio, forms, Google Drive, dropzones). Uses Chrome DevTools Protocol (DOM.setFileInputFiles) on Chromium browsers for UNLIMITED file sizes (even 10GB+ videos) directly from disk with zero memory overhead, and automatically falls back to chunked HTML5 drag-and-drop on Firefox or non-input dropzones.",
   {
-    filePath: z.string().describe("Absolute path to the local file on the computer (e.g. C:/Videos/short.mp4)."),
+    filePath: z
+      .string()
+      .optional()
+      .describe("Absolute path to a local file on the computer (e.g. C:/Videos/video.mp4)."),
+    filePaths: z
+      .array(z.string())
+      .optional()
+      .describe("Optional array of local file paths to upload multiple files at once."),
     selector: z
       .string()
       .optional()
-      .describe("Optional CSS selector for <input type='file'> or a dropzone element. Auto-detects file input if omitted."),
+      .describe("Optional CSS selector for <input type='file'> or a dropzone element. Auto-detects file input (including Shadow DOM) if omitted."),
     mode: z
-      .enum(["auto", "input", "drop"])
+      .enum(["auto", "direct", "input", "drop"])
       .optional()
       .default("auto")
-      .describe("'auto' uses <input type='file'> if matched/present, otherwise dispatches HTML5 drag-and-drop on selector."),
-    mimeType: z.string().optional().describe("Optional MIME type override (auto-detected from file extension)."),
+      .describe("'auto'/'direct' uses unlimited-size direct disk attach via CDP first; 'drop' forces HTML5 drag-and-drop."),
+    mimeType: z.string().optional().describe("Optional MIME type override (used only for chunked fallback)."),
     tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
   },
-  async ({ filePath, selector, mode, mimeType, tabId }) => {
+  async ({ filePath, filePaths, selector, mode, mimeType, tabId }) => {
     try {
-      const resolvedPath = path.resolve(filePath);
-      if (!fs.existsSync(resolvedPath)) {
-        return errorResult(new Error(`Local file not found: ${resolvedPath}`));
+      const rawList = [
+        ...(filePath ? [filePath] : []),
+        ...(Array.isArray(filePaths) ? filePaths : []),
+      ];
+      if (rawList.length === 0) {
+        return errorResult(new Error("Provide 'filePath' or 'filePaths'."));
       }
-      const stat = fs.statSync(resolvedPath);
-      if (!stat.isFile()) {
-        return errorResult(new Error(`Path is not a file: ${resolvedPath}`));
+
+      const resolvedPaths = [];
+      let totalBytes = 0;
+      for (const p of rawList) {
+        const resolved = path.resolve(p);
+        if (!fs.existsSync(resolved)) {
+          return errorResult(new Error(`Local file not found: ${resolved}`));
+        }
+        const stat = fs.statSync(resolved);
+        if (!stat.isFile()) {
+          return errorResult(new Error(`Path is not a file: ${resolved}`));
+        }
+        resolvedPaths.push(resolved);
+        totalBytes += stat.size;
       }
+
+      // 1. Try unlimited-size direct disk attachment via CDP (instant even for multi-GB videos)
+      if (mode !== "drop") {
+        const directRes = await sendCommand("upload_file_direct", {
+          filePaths: resolvedPaths,
+          selector: selector || null,
+          tabId,
+        });
+        if (directRes?.ok) {
+          return textResult({
+            uploaded: true,
+            filePaths: resolvedPaths,
+            totalBytes,
+            ...directRes,
+          });
+        }
+        if (mode === "direct") {
+          return errorResult(new Error(directRes?.error || "Direct upload failed."));
+        }
+        // If unsupported (e.g. Firefox) or no <input type="file"> found, fall through to chunked fallback
+      }
+
+      // 2. Fallback: chunked transfer into page (supports Firefox & pure HTML5 dropzones)
+      const firstFile = resolvedPaths[0];
+      const stat = fs.statSync(firstFile);
       const maxBytes = MAX_UPLOAD_MB * 1024 * 1024;
       if (stat.size > maxBytes) {
         return errorResult(
-          new Error(`File is ${(stat.size / 1024 / 1024).toFixed(1)} MB, exceeding MAX_UPLOAD_MB (${MAX_UPLOAD_MB} MB).`)
+          new Error(
+            `Fallback chunked mode exceeds ${MAX_UPLOAD_MB} MB limit (${(stat.size / 1024 / 1024).toFixed(1)} MB). Use a Chromium browser with an <input type="file"> dialog for unlimited-size direct disk uploads.`
+          )
         );
       }
 
-      const fileName = path.basename(resolvedPath);
-      const mime = mimeType || guessMimeType(resolvedPath);
+      const fileName = path.basename(firstFile);
+      const mime = mimeType || guessMimeType(firstFile);
       const uploadId = `uab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
       await sendCommand("upload_file_init", {
@@ -959,7 +1007,7 @@ server.tool(
         tabId,
       });
 
-      const fd = fs.openSync(resolvedPath, "r");
+      const fd = fs.openSync(firstFile, "r");
       try {
         const buffer = Buffer.allocUnsafe(Math.min(UPLOAD_CHUNK_BYTES, Math.max(stat.size, 1)));
         let offset = 0;
@@ -988,7 +1036,7 @@ server.tool(
           fileName,
           mimeType: mime,
           selector: selector || null,
-          mode: mode || "auto",
+          mode: mode === "drop" ? "drop" : "auto",
           tabId,
         },
         Math.max(REQUEST_TIMEOUT_MS, 45000)
@@ -996,7 +1044,7 @@ server.tool(
 
       return textResult({
         uploaded: true,
-        filePath: resolvedPath,
+        filePaths: [firstFile],
         fileName,
         mimeType: mime,
         sizeBytes: stat.size,
@@ -1010,4 +1058,4 @@ server.tool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log("Universal MCP stdio server v2.1.0 started (22 tools)");
+log("Universal MCP stdio server v2.2.0 started (22 tools)");

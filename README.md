@@ -1,11 +1,11 @@
 <div align="center">
 
-# 🌐 Universal AI Browser Bridge (v2.1)
+# 🌐 Universal AI Browser Bridge (v2.2)
 
-**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — live, always-on, permission-controlled access to your real browser, including full Mouse & Keyboard controls, local File Upload / Drag-and-Drop, and Console/Network debugging.**
+**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — live, always-on, permission-controlled access to your real browser, including full Mouse & Keyboard controls, UNLIMITED-size direct disk File Upload, and Console/Network debugging.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-2.1.0-2563EB)](#whats-new-in-v21)
+[![Version](https://img.shields.io/badge/Version-2.2.0-2563EB)](#whats-new-in-v22)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#step-3-install-the-browser-extension)
 [![MCP Tools](https://img.shields.io/badge/MCP%20Tools-22%20Tools-8B5CF6)](#complete-mcp-tool-reference-22-tools)
@@ -15,9 +15,9 @@
 
 ---
 
-## ✨ What's New in v2.1
+## ✨ What's New in v2.2
 
-- **📤 Local File Upload & Drag-and-Drop** (`files` permission): New `upload_file` tool streams local files from your computer in 2MB chunks (up to 150MB) and uploads them into `<input type="file">` (including Shadow DOM components like **YouTube Studio**) OR dispatches HTML5 `dragenter`/`dragover`/`drop` events onto any website dropzone!
+- **📤 Unlimited-Size Direct Disk File Upload** (`files` permission): `upload_file` uses Chrome DevTools Protocol (`DOM.setFileInputFiles` with `pierce: true` for Shadow DOM) on Chromium browsers to attach **any size file directly from disk (even 10 GB+ 4K videos!) in <100ms with zero memory bloat** — works natively on **YouTube Studio**, Google Drive, GitHub, and any site! Automatically falls back to chunked HTML5 drag-and-drop on Firefox or non-input dropzones.
 - **🖱️ Full Mouse Controls** (`mouse` permission): Single/double/right/middle click, coordinate clicks, hover menus (`hover_element`), low-level `mouse_action` (move, down, up, wheel), HTML5 + Pointer `drag_and_drop`, and `<select>` dropdown selection.
 - **⌨️ Full Keyboard Controls** (`keyboard` permission): `type_text` (React/Vue/Angular compatible) + `press_key` with full modifier combos (`Ctrl`, `Shift`, `Alt`, `Meta`) and repeat counts.
 - **🐛 Developer Debugging** (`debug` permission): Live `get_console_logs` (logs, warnings, uncaught JS errors) and `get_network_requests` (`fetch` & `XHR` URLs, status codes, durations, failed-only filtering).
@@ -247,7 +247,7 @@ Click the extension icon anytime to manage permissions in real time:
 | `wait_for_selector` | Mouse | Wait for a dynamic element to appear in the DOM |
 | `type_text` | Keyboard | Fill `<input>`, `<textarea>`, or `contenteditable` (React/Vue/Angular safe) |
 | `press_key` | Keyboard | Press any key or shortcut (`Ctrl+K`, `Shift+Tab`, `Escape`, `Enter`, arrows) |
-| `upload_file` | Files | Stream a local file (videos, images, PDFs) into `<input type="file">` (Shadow DOM safe) or HTML5 drag-and-drop dropzones |
+| `upload_file` | Files | Attach unlimited-size local files directly from disk via CDP (Shadow DOM safe for YouTube Studio) with automatic chunked HTML5 drag-and-drop fallback |
 | `open_tab` | Navigate | Open a new tab and wait for load |
 | `switch_tab` | Navigate | Focus a tab and its browser window |
 | `close_tab` | Navigate | Close a tab by `tabId` |

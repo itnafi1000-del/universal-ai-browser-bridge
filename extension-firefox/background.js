@@ -62,6 +62,7 @@ const ACTION_PERMISSION_MAP = {
   wait_for_selector: "mouse",
   type_text: "keyboard",
   press_key: "keyboard",
+  upload_file_direct: "files",
   upload_file_init: "files",
   upload_file_chunk: "files",
   upload_file_commit: "files",
@@ -298,6 +299,7 @@ function sendResponse(id, result, error) {
 
 function summarizeParams(params) {
   if (!params) return "";
+  if (Array.isArray(params.filePaths) && params.filePaths.length) return params.filePaths.join(", ");
   if (params.fileName) return params.fileName;
   if (params.url) return params.url;
   if (params.key) {
@@ -1379,6 +1381,122 @@ async function handleAction(action, params, config) {
       );
       if (!result.ok) throw new Error(result.error);
       return { tabId: tab.id, result: result.value };
+    }
+
+    case "upload_file_direct": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      if (!api.debugger) {
+        return { ok: false, unsupported: true, error: "debugger API unavailable in this browser" };
+      }
+
+      const files = Array.isArray(params.filePaths) ? params.filePaths : [];
+      if (files.length === 0) throw new Error("No filePaths provided for direct upload.");
+
+      const target = { tabId: tab.id };
+      const sendCdp = (method, cmdParams = {}) =>
+        new Promise((resolve, reject) => {
+          api.debugger.sendCommand(target, method, cmdParams, (res) => {
+            if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
+            else resolve(res);
+          });
+        });
+
+      const attachCdp = () =>
+        new Promise((resolve, reject) => {
+          api.debugger.attach(target, "1.3", () => {
+            if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
+            else resolve();
+          });
+        });
+
+      const detachCdp = () =>
+        new Promise((resolve) => {
+          api.debugger.detach(target, () => resolve());
+        });
+
+      function getAttr(node, attrName) {
+        const attrs = node.attributes || [];
+        for (let i = 0; i < attrs.length; i += 2) {
+          if (attrs[i]?.toLowerCase() === attrName.toLowerCase()) return attrs[i + 1] || "";
+        }
+        return "";
+      }
+
+      function findFileInputInTree(node, selectorHint) {
+        if (!node) return null;
+        if (node.nodeName === "INPUT" && getAttr(node, "type").toLowerCase() === "file") {
+          if (!selectorHint) return node;
+          const id = getAttr(node, "id");
+          const name = getAttr(node, "name");
+          const accept = getAttr(node, "accept");
+          if (
+            selectorHint === 'input[type="file"]' ||
+            (id && selectorHint.includes(`#${id}`)) ||
+            (name && selectorHint.includes(name)) ||
+            (accept && selectorHint.includes(accept))
+          ) {
+            return node;
+          }
+        }
+        if (Array.isArray(node.shadowRoots)) {
+          for (const sr of node.shadowRoots) {
+            const hit = findFileInputInTree(sr, selectorHint);
+            if (hit) return hit;
+          }
+        }
+        if (node.contentDocument) {
+          const hit = findFileInputInTree(node.contentDocument, selectorHint);
+          if (hit) return hit;
+        }
+        if (Array.isArray(node.children)) {
+          for (const child of node.children) {
+            const hit = findFileInputInTree(child, selectorHint);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      }
+
+      await attachCdp();
+      try {
+        await sendCdp("DOM.enable");
+        const { root } = await sendCdp("DOM.getDocument", { depth: -1, pierce: true });
+        let nodeId = null;
+
+        if (params.selector) {
+          try {
+            const q = await sendCdp("DOM.querySelector", { nodeId: root.nodeId, selector: params.selector });
+            if (q?.nodeId) nodeId = q.nodeId;
+          } catch {}
+        }
+
+        if (!nodeId) {
+          const found = findFileInputInTree(root, params.selector || null) || findFileInputInTree(root, null);
+          if (found) nodeId = found.nodeId;
+        }
+
+        if (!nodeId) {
+          return {
+            ok: false,
+            notFound: true,
+            error: params.selector
+              ? `No <input type="file"> matched '${params.selector}'.`
+              : 'No <input type="file"> found on page. Open the upload dialog first.',
+          };
+        }
+
+        await sendCdp("DOM.setFileInputFiles", { nodeId, files });
+        return {
+          ok: true,
+          method: "direct_disk_cdp",
+          tabId: tab.id,
+          nodeId,
+          fileCount: files.length,
+        };
+      } finally {
+        await detachCdp();
+      }
     }
 
     case "upload_file_init": {
