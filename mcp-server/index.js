@@ -504,6 +504,16 @@ function textResult(data) {
   return { content: [{ type: "text", text }] };
 }
 
+function formatSnapshot(s) {
+  if (!s) return "";
+  if (s.isDiff) {
+    const body = s.snapshot ? s.snapshot : "(no new interactive elements)";
+    return `Diff (tab #${s.tabId} | ${s.unchanged} unchanged, +${s.addedCount} new/changed):\n${body}`;
+  }
+  const header = `Tab #${s.tabId} | ${s.title}\nURL: ${s.url}\nElements (${s.count}):\n${s.snapshot}`;
+  return s.text ? `${header}\n\nText:\n${s.text}` : header;
+}
+
 function registerTool(name, description, schema, handler) {
   if (!isToolEnabled(name)) return;
   server.tool(name, description, schema, handler);
@@ -520,7 +530,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.3.0",
+  version: "2.4.0",
 });
 
 server.server.oninitialized = () => {
@@ -590,14 +600,17 @@ registerTool(
 
 registerTool(
   "open_tab",
-  "Open a new browser tab at the given URL.",
+  "Open a new browser tab at the given URL and automatically return its initial compact page_snapshot (saves 1 full turn).",
   {
     url: z.string().url().describe("The URL to open in a new tab."),
     active: z.boolean().optional().default(true).describe("Whether to focus the new tab."),
+    autoSnapshot: z.boolean().optional().default(true).describe("Return compact initial snapshot automatically."),
   },
-  async ({ url, active }) => {
+  async ({ url, active, autoSnapshot }) => {
     try {
-      return textResult(await sendCommand("open_tab", { url, active }));
+      const res = await sendCommand("open_tab", { url, active, autoSnapshot });
+      if (res.snapshot) return textResult(`Opened tab #${res.id}\n${formatSnapshot(res.snapshot)}`);
+      return textResult(res);
     } catch (err) {
       return errorResult(err);
     }
@@ -636,16 +649,19 @@ registerTool(
 
 registerTool(
   "navigate",
-  "Navigate the active tab (or specified tabId) to a URL, or go back/forward/reload.",
+  "Navigate the active tab (or specified tabId) to a URL, or go back/forward/reload, and automatically return its compact page_snapshot.",
   {
     url: z.string().optional().describe("URL to navigate to."),
     action: z.enum(["goto", "back", "forward", "reload"]).optional().default("goto"),
     tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
     waitForLoad: z.boolean().optional().default(true).describe("Wait until the page finishes loading."),
+    autoSnapshot: z.boolean().optional().default(true).describe("Return compact snapshot after navigation."),
   },
   async (params) => {
     try {
-      return textResult(await sendCommand("navigate", params));
+      const res = await sendCommand("navigate", params);
+      if (res.snapshot) return textResult(`Navigated tab #${res.id}\n${formatSnapshot(res.snapshot)}`);
+      return textResult(res);
     } catch (err) {
       return errorResult(err);
     }
@@ -655,10 +671,11 @@ registerTool(
 // --- 7. Ultra-Compact Ref-Based Page Snapshot (LOWEST TOKEN USAGE — prefer this!) ---
 registerTool(
   "page_snapshot",
-  "PREFERRED low-token way to inspect a page (~85% fewer tokens than get_page_content or screenshots). Returns compact [e1] role \"label\" refs (Shadow DOM safe, viewport-filtered by default) that can be passed directly as ref='e1' to click_element, type_text, hover_element, select_option, press_key, or batch_actions.",
+  "PREFERRED low-token way to inspect a page (~85% fewer tokens). Returns stable [e1] role \"label\" refs (Shadow DOM safe, viewport-filtered). Set diffOnly=true to return ONLY newly appeared/changed elements.",
   {
     tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
     viewportOnly: z.boolean().optional().default(true).describe("Only include elements visible in current viewport (saves tokens)."),
+    diffOnly: z.boolean().optional().default(false).describe("Return ONLY newly appeared/changed elements since last snapshot."),
     maxElements: z.number().int().optional().default(80).describe("Max interactive elements to return."),
     includeText: z.boolean().optional().default(false).describe("Also include compact page text excerpt."),
     maxTextLength: z.number().int().optional().default(1500).describe("Max chars if includeText=true."),
@@ -666,9 +683,7 @@ registerTool(
   async (params) => {
     try {
       const res = await sendCommand("page_snapshot", params);
-      const header = `Tab #${res.tabId} | ${res.title}\nURL: ${res.url}\nElements (${res.count}):\n${res.snapshot}`;
-      const out = res.text ? `${header}\n\nText:\n${res.text}` : header;
-      return textResult(out);
+      return textResult(formatSnapshot(res));
     } catch (err) {
       return errorResult(err);
     }
@@ -738,7 +753,7 @@ registerTool(
 // --- 11-17. Full Mouse Controls ---
 registerTool(
   "click_element",
-  "Click an element by ref (from page_snapshot — lowest tokens), CSS selector, visible text, or (x, y) coords. Supports left/right/middle click and double-click.",
+  "Click an element by ref (from page_snapshot — lowest tokens), CSS selector, visible text, or (x, y) coords. Automatically returns ONLY newly appeared elements (autoDiff) so you rarely need an extra page_snapshot call.",
   {
     ref: z.string().optional().describe("Short ref ID from page_snapshot (e.g. 'e1'). Preferred!"),
     selector: z.string().optional().describe("CSS selector of the element to click."),
@@ -748,6 +763,7 @@ registerTool(
     button: z.enum(["left", "right", "middle"]).optional().default("left"),
     clickCount: z.number().int().min(1).max(3).optional().default(1),
     index: z.number().int().optional().default(0),
+    autoDiff: z.boolean().optional().default(true).describe("Auto-return only newly appeared elements after clicking."),
     tabId: z.number().int().optional(),
   },
   async (params) => {
@@ -755,7 +771,11 @@ registerTool(
       if (!params.ref && !params.selector && !params.text && (params.x == null || params.y == null)) {
         return errorResult(new Error("Provide 'ref', 'selector', 'text', or both 'x' and 'y'."));
       }
-      return textResult(await sendCommand("click_element", params));
+      const res = await sendCommand("click_element", params);
+      if (res.diff) {
+        return textResult(`Clicked <${res.tag}> "${res.text || ""}"\n${formatSnapshot(res.diff)}`);
+      }
+      return textResult(res);
     } catch (err) {
       return errorResult(err);
     }
@@ -970,16 +990,14 @@ registerTool(
       .max(20)
       .describe("Ordered list of actions to run sequentially."),
     returnSnapshot: z.boolean().optional().default(true).describe("Return a fresh compact page_snapshot after the last step."),
+    diffOnly: z.boolean().optional().default(true).describe("When returnSnapshot=true, return ONLY newly appeared/changed elements."),
     tabId: z.number().int().optional(),
   },
   async (params) => {
     try {
       const res = await sendCommand("batch_actions", params, Math.max(REQUEST_TIMEOUT_MS, 45000));
       if (res.snapshot) {
-        const s = res.snapshot;
-        return textResult(
-          `Completed ${res.completed} steps.\nTab #${s.tabId} | ${s.title}\nURL: ${s.url}\nElements (${s.count}):\n${s.snapshot}`
-        );
+        return textResult(`Completed ${res.completed} steps.\n${formatSnapshot(res.snapshot)}`);
       }
       return textResult({ completed: res.completed, results: res.results });
     } catch (err) {
@@ -1188,4 +1206,4 @@ registerTool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Universal MCP stdio server v2.3.0 started (profile=${PROFILE})`);
+log(`Universal MCP stdio server v2.4.0 started (profile=${PROFILE})`);

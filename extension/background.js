@@ -613,7 +613,13 @@ async function handleAction(action, params, config) {
       const tab = await api.tabs.create({ url: params.url, active: params.active !== false });
       await waitForTabLoad(tab.id, 12000);
       const updated = await api.tabs.get(tab.id);
-      return { id: updated.id, windowId: updated.windowId, title: updated.title, url: updated.url };
+      let snapshot = null;
+      if (params.autoSnapshot !== false && config.permissions?.read) {
+        try {
+          snapshot = await handleAction("page_snapshot", { tabId: updated.id, viewportOnly: true, maxElements: 60 }, config);
+        } catch {}
+      }
+      return { id: updated.id, windowId: updated.windowId, title: updated.title, url: updated.url, snapshot };
     }
 
     case "switch_tab": {
@@ -648,7 +654,13 @@ async function handleAction(action, params, config) {
         await loadPromise;
       }
       const updated = await api.tabs.get(tab.id);
-      return { id: updated.id, title: updated.title, url: updated.url, status: updated.status };
+      let snapshot = null;
+      if (params.autoSnapshot !== false && config.permissions?.read) {
+        try {
+          snapshot = await handleAction("page_snapshot", { tabId: updated.id, viewportOnly: true, maxElements: 60 }, config);
+        } catch {}
+      }
+      return { id: updated.id, title: updated.title, url: updated.url, status: updated.status, snapshot };
     }
 
     case "page_snapshot": {
@@ -658,15 +670,21 @@ async function handleAction(action, params, config) {
       const maxElements = Math.min(Number(params.maxElements) || 80, 200);
       const includeText = params.includeText === true;
       const maxTextLength = Number(params.maxTextLength) || 1500;
+      const diffOnly = Boolean(params.diffOnly);
       const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
 
       const [{ result }] = await api.scripting.executeScript({
         target: { tabId: tab.id },
-        args: [viewportOnly, maxElements, includeText, maxTextLength, maskSensitive],
-        func: (vpOnly, maxEls, withText, maxTxt, shouldMask) => {
-          const refMap = {};
-          const lines = [];
-          let counter = 0;
+        args: [viewportOnly, maxElements, includeText, maxTextLength, diffOnly, maskSensitive],
+        func: (vpOnly, maxEls, withText, maxTxt, onlyDiff, shouldMask) => {
+          // Stable element -> ref mapping so refs never shift across diffs
+          if (!window.__UAB_EL_TO_REF__) window.__UAB_EL_TO_REF__ = new WeakMap();
+          if (!window.__UAB_REFS__) window.__UAB_REFS__ = {};
+          if (!window.__UAB_REF_SEQ__) window.__UAB_REF_SEQ__ = 0;
+
+          const prevUrl = window.__UAB_LAST_URL__ || "";
+          const prevMap = prevUrl === location.href && window.__UAB_LAST_SNAP__ ? window.__UAB_LAST_SNAP__ : null;
+          const nextMap = {};
 
           const INTERACTIVE =
             'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="textbox"], [role="combobox"], [contenteditable="true"]';
@@ -695,6 +713,9 @@ async function handleAction(action, params, config) {
           const rawNodes = [];
           collectNodes(document, rawNodes);
           const seen = new Set();
+          const allLines = [];
+          const diffLines = [];
+          let unchanged = 0;
 
           for (const el of rawNodes) {
             if (seen.has(el) || !isVisible(el)) continue;
@@ -747,20 +768,33 @@ async function handleAction(action, params, config) {
               const v = isSensitive ? "[REDACTED]" : String(el.value).trim().replace(/\s+/g, " ").slice(0, 40);
               if (v && v !== label) valStr = ` val="${v}"`;
             }
-            if ((role === "checkbox" || role === "radio") && el.checked) {
-              valStr += " [checked]";
-            }
+            if ((role === "checkbox" || role === "radio") && el.checked) valStr += " [checked]";
             if (el.disabled) valStr += " [disabled]";
 
             if (!label && !valStr && role !== "file" && role !== "textbox") continue;
 
-            const ref = `e${++counter}`;
-            refMap[ref] = el;
-            lines.push(`[${ref}] ${role}${label ? ` "${label}"` : ""}${valStr}`);
-            if (counter >= maxEls) break;
+            let ref = window.__UAB_EL_TO_REF__.get(el);
+            if (!ref) {
+              ref = `e${++window.__UAB_REF_SEQ__}`;
+              window.__UAB_EL_TO_REF__.set(el, ref);
+            }
+            window.__UAB_REFS__[ref] = el;
+
+            const desc = `${role}${label ? ` "${label}"` : ""}${valStr}`;
+            const line = `[${ref}] ${desc}`;
+            nextMap[ref] = desc;
+            allLines.push(line);
+
+            if (prevMap) {
+              if (prevMap[ref] === desc) unchanged++;
+              else diffLines.push(`+ ${line}`);
+            }
+
+            if (allLines.length >= maxEls) break;
           }
 
-          window.__UAB_REFS__ = refMap;
+          window.__UAB_LAST_SNAP__ = nextMap;
+          window.__UAB_LAST_URL__ = location.href;
 
           let textSummary = "";
           if (withText) {
@@ -768,11 +802,15 @@ async function handleAction(action, params, config) {
             textSummary = rawText.length > maxTxt ? rawText.slice(0, maxTxt) + "..." : rawText;
           }
 
+          const isDiff = onlyDiff && prevMap !== null;
           return {
             title: document.title,
             url: location.href,
-            count: counter,
-            snapshot: lines.join("\n"),
+            count: allLines.length,
+            isDiff,
+            unchanged: isDiff ? unchanged : 0,
+            addedCount: isDiff ? diffLines.length : allLines.length,
+            snapshot: isDiff ? diffLines.join("\n") : allLines.join("\n"),
             text: textSummary || undefined,
           };
         },
@@ -1066,7 +1104,14 @@ async function handleAction(action, params, config) {
         },
       });
       if (!result.ok) throw new Error(result.error);
-      return { tabId: tab.id, ...result };
+      let diff = null;
+      if (params.autoDiff !== false && !params._inBatch && config.permissions?.read) {
+        await new Promise((r) => setTimeout(r, 220));
+        try {
+          diff = await handleAction("page_snapshot", { tabId: tab.id, diffOnly: true, viewportOnly: true }, config);
+        } catch {}
+      }
+      return { tabId: tab.id, ...result, diff };
     }
 
     case "hover_element": {
@@ -1827,13 +1872,17 @@ async function handleAction(action, params, config) {
         if (requiredPerm && !config.permissions[requiredPerm]) {
           throw new Error(`Step ${i + 1} (${step.action}) blocked: permission '${requiredPerm}' disabled.`);
         }
-        const merged = { ...step, tabId: step.tabId ?? params.tabId };
+        const merged = { ...step, tabId: step.tabId ?? params.tabId, _inBatch: true };
         const res = await handleAction(step.action, merged, config);
         results.push({ step: i + 1, action: step.action, ok: true });
       }
       let finalSnapshot = null;
       if (params.returnSnapshot !== false) {
-        finalSnapshot = await handleAction("page_snapshot", { tabId: params.tabId }, config);
+        finalSnapshot = await handleAction(
+          "page_snapshot",
+          { tabId: params.tabId, diffOnly: Boolean(params.diffOnly) },
+          config
+        );
       }
       return { completed: results.length, results, snapshot: finalSnapshot };
     }
