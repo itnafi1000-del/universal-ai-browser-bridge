@@ -25,6 +25,7 @@ const CORE_TOOLS = new Set([
   "batch_actions",
   "upload_file",
   "manage_downloads",
+  "chat_app",
   "take_screenshot",
 ]);
 const AUTOMATION_TOOLS = new Set([
@@ -531,7 +532,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.6.0",
+  version: "2.7.0",
 });
 
 server.server.oninitialized = () => {
@@ -1243,6 +1244,84 @@ registerTool(
   }
 );
 
+// --- 26. Messaging Apps Automation (WhatsApp Web, Messenger, Telegram Web) ---
+registerTool(
+  "chat_app",
+  "Automate WhatsApp Web, Messenger, and Telegram Web with Lexical-safe typing and ultra-compact output: open/switch tab ('open'), list recent chats ('list_chats'), search & open a contact/group ('open_chat'), read recent messages ('read_messages'), send a message ('send_message'), or send a local file/video/image ('send_file').",
+  {
+    platform: z
+      .enum(["auto", "whatsapp", "messenger", "telegram"])
+      .optional()
+      .default("auto")
+      .describe("Target messaging platform (auto-detects open tab if 'auto')."),
+    action: z
+      .enum(["open", "list_chats", "open_chat", "read_messages", "send_message", "send_file"])
+      .default("list_chats")
+      .describe("Chat action to perform."),
+    contact: z.string().optional().describe("Contact or group name to search/open (optional for read/send if already open)."),
+    text: z.string().optional().describe("Message text (for send_message) or optional caption (for send_file)."),
+    filePath: z.string().optional().describe("Absolute local file path to send (for action='send_file')."),
+    limit: z.number().int().optional().default(20).describe("Max chats or messages to return."),
+    openIfClosed: z.boolean().optional().default(true).describe("Automatically open the web app tab if not already open."),
+    dryRun: z.boolean().optional().default(false).describe("If true, types message/attaches file without clicking Send."),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      // Handle send_file by opening chat -> attaching local file via unlimited CDP -> clicking Send
+      if (params.action === "send_file") {
+        if (!params.filePath) return errorResult(new Error("'filePath' is required for action='send_file'."));
+        const resolved = path.resolve(params.filePath);
+        if (!fs.existsSync(resolved)) return errorResult(new Error(`Local file not found: ${resolved}`));
+
+        const prep = await sendCommand("chat_app", {
+          platform: params.platform,
+          action: params.contact ? "open_chat" : "open",
+          contact: params.contact,
+          openIfClosed: params.openIfClosed,
+          tabId: params.tabId,
+        });
+        const targetTabId = prep.tabId;
+
+        const attach = await sendCommand("upload_file_direct", {
+          filePaths: [resolved],
+          tabId: targetTabId,
+        });
+        if (!attach?.ok) {
+          return errorResult(new Error(attach?.error || "Could not attach file to chat input. Click the attach button first or ensure chat is open."));
+        }
+
+        const finish = await sendCommand("chat_app", {
+          platform: prep.platform || params.platform,
+          action: "click_send_media",
+          text: params.text,
+          dryRun: params.dryRun,
+          tabId: targetTabId,
+        });
+        return textResult({
+          ok: true,
+          platform: prep.platform || params.platform,
+          filePath: resolved,
+          ...finish,
+        });
+      }
+
+      const res = await sendCommand("chat_app", params, Math.max(REQUEST_TIMEOUT_MS, 35000));
+      if (params.action === "list_chats" && Array.isArray(res.chats)) {
+        const lines = res.chats.map((c) => `${c.index}. ${c.name}${c.preview ? ` — ${c.preview}` : ""}`).join("\n");
+        return textResult(`[${res.platform} tab #${res.tabId}] Chats (${res.count}):\n${lines || "(none)"}`);
+      }
+      if (params.action === "read_messages" && Array.isArray(res.messages)) {
+        const lines = res.messages.map((m) => `[${m.dir}] ${m.text}`).join("\n");
+        return textResult(`[${res.platform} tab #${res.tabId}] Messages (${res.count}):\n${lines || "(none)"}`);
+      }
+      return textResult(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Universal MCP stdio server v2.6.0 started (profile=${PROFILE})`);
+log(`Universal MCP stdio server v2.7.0 started (profile=${PROFILE})`);

@@ -20,6 +20,7 @@ const DEFAULT_CONFIG = {
     maskSensitiveData: true,  // Redact bank/card numbers & password values from page reads
     domainMode: "blocklist",  // "blocklist" | "allowlist"
     highlightActions: true,   // Flash a subtle blue indicator on elements before AI interacts
+    allowMessagingApps: true, // Allow WhatsApp Web, Messenger, and Telegram Web automation
   },
   blockedDomains: [],
   allowedDomains: [],
@@ -69,6 +70,7 @@ const ACTION_PERMISSION_MAP = {
   upload_file_chunk: "files",
   upload_file_commit: "files",
   manage_downloads: "files",
+  chat_app: "keyboard",
   open_tab: "navigate",
   switch_tab: "navigate",
   close_tab: "navigate",
@@ -1801,6 +1803,352 @@ async function handleAction(action, params, config) {
       );
       if (!result.ok) throw new Error(result.error);
       return { tabId: tab.id, result: result.value };
+    }
+
+    case "chat_app": {
+      if (!config.privacy?.allowMessagingApps) {
+        throw new Error("Messaging Apps (WhatsApp/Messenger/Telegram) are disabled in Dashboard -> Privacy.");
+      }
+
+      const PLATFORM_URLS = {
+        whatsapp: { url: "https://web.whatsapp.com", match: /web\.whatsapp\.com/i },
+        messenger: { url: "https://www.messenger.com", match: /(messenger\.com|facebook\.com\/messages)/i },
+        telegram: { url: "https://web.telegram.org/a/", match: /web\.telegram\.org/i },
+      };
+
+      const op = params.action || "list_chats";
+      let platform = (params.platform || "auto").toLowerCase();
+
+      async function findOrOpenChatTab(plat, openIfClosed) {
+        const allTabs = await api.tabs.query({});
+        if (params.tabId != null) {
+          const t = await resolveTab(params.tabId, config);
+          return t;
+        }
+        if (plat === "auto") {
+          const activeTabs = await api.tabs.query({ active: true, lastFocusedWindow: true });
+          const active = activeTabs[0];
+          if (active) {
+            for (const [key, cfg] of Object.entries(PLATFORM_URLS)) {
+              if (cfg.match.test(active.url || "")) {
+                platform = key;
+                return active;
+              }
+            }
+          }
+          for (const t of allTabs) {
+            for (const [key, cfg] of Object.entries(PLATFORM_URLS)) {
+              if (cfg.match.test(t.url || "")) {
+                platform = key;
+                return t;
+              }
+            }
+          }
+          throw new Error(
+            "No WhatsApp, Messenger, or Telegram tab is open. Pass platform: 'whatsapp' | 'messenger' | 'telegram' with openIfClosed: true."
+          );
+        }
+
+        const pCfg = PLATFORM_URLS[plat];
+        if (!pCfg) throw new Error(`Unsupported chat platform: ${plat}`);
+        const existing = allTabs.find((t) => pCfg.match.test(t.url || ""));
+        if (existing) {
+          await api.windows.update(existing.windowId, { focused: true });
+          await api.tabs.update(existing.id, { active: true });
+          return existing;
+        }
+        if (!openIfClosed) {
+          throw new Error(`${plat} tab is not open. Pass openIfClosed: true or action: 'open'.`);
+        }
+        const created = await api.tabs.create({ url: pCfg.url, active: true });
+        await waitForTabLoad(created.id, 15000);
+        await new Promise((r) => setTimeout(r, 1200));
+        return await api.tabs.get(created.id);
+      }
+
+      const tab = await findOrOpenChatTab(platform, op === "open" || params.openIfClosed !== false);
+      const blockReason = isDomainBlocked(tab.url, config);
+      if (blockReason) throw new Error(`${blockReason}: ${tab.url}`);
+      ensureScriptableUrl(tab.url);
+
+      if (platform === "auto") {
+        for (const [key, cfg] of Object.entries(PLATFORM_URLS)) {
+          if (cfg.match.test(tab.url || "")) platform = key;
+        }
+      }
+
+      if (op === "open") {
+        return { ok: true, platform, tabId: tab.id, title: tab.title, url: tab.url };
+      }
+
+      const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [
+          platform,
+          op,
+          params.contact || null,
+          params.text || null,
+          Math.min(Number(params.limit) || 20, 60),
+          Boolean(params.dryRun),
+        ],
+        func: async (plat, action, contact, text, limit, dryRun) => {
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          function isVis(el) {
+            if (!el) return false;
+            const st = window.getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          }
+
+          // Lexical / Draft.js / React contenteditable-safe text insertion
+          function insertRichText(el, str) {
+            el.focus();
+            try {
+              const sel = window.getSelection();
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              range.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            } catch {}
+            const ok = document.execCommand("insertText", false, str);
+            if (!ok) {
+              if ("value" in el) {
+                el.value = (el.value || "") + str;
+              } else {
+                el.textContent = (el.textContent || "") + str;
+              }
+              el.dispatchEvent(new InputEvent("input", { bubbles: true, data: str, inputType: "insertText" }));
+            }
+          }
+
+          function pressEnterOn(el) {
+            const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+            el.dispatchEvent(new KeyboardEvent("keydown", opts));
+            el.dispatchEvent(new KeyboardEvent("keypress", opts));
+            el.dispatchEvent(new KeyboardEvent("keyup", opts));
+          }
+
+          function findComposer() {
+            const selectors =
+              plat === "whatsapp"
+                ? [
+                    'footer div[contenteditable="true"][role="textbox"]',
+                    'div[contenteditable="true"][data-tab="10"]',
+                    'div[contenteditable="true"][aria-label*="Type a message" i]',
+                    'div[contenteditable="true"][aria-placeholder*="Type a message" i]',
+                  ]
+                : plat === "messenger"
+                  ? [
+                      'div[contenteditable="true"][role="textbox"][aria-label*="Message" i]',
+                      'div[contenteditable="true"][role="textbox"]',
+                    ]
+                  : [
+                      '#editable-message-text',
+                      '.input-message-input[contenteditable="true"]',
+                      'div[contenteditable="true"][aria-label*="Message" i]',
+                      'div[contenteditable="true"][role="textbox"]',
+                    ];
+            for (const s of selectors) {
+              const nodes = Array.from(document.querySelectorAll(s)).filter(isVis);
+              if (nodes.length) return nodes[nodes.length - 1];
+            }
+            return null;
+          }
+
+          function findSearchBox() {
+            const selectors =
+              plat === "whatsapp"
+                ? [
+                    'div[contenteditable="true"][data-tab="3"]',
+                    'div[contenteditable="true"][aria-label*="Search" i]',
+                    'input[aria-label*="Search" i]',
+                  ]
+                : plat === "messenger"
+                  ? ['input[aria-label*="Search Messenger" i]', 'input[placeholder*="Search Messenger" i]', 'input[type="search"]']
+                  : ['#telegram-search-input', 'input.input-search-input', 'input[placeholder*="Search" i]'];
+            for (const s of selectors) {
+              const el = Array.from(document.querySelectorAll(s)).find(isVis);
+              if (el) return el;
+            }
+            return null;
+          }
+
+          function getChatItems() {
+            const selectors =
+              plat === "whatsapp"
+                ? ['#pane-side [role="listitem"]', '#pane-side [role="row"]', '#pane-side [data-testid="cell-frame-container"]']
+                : plat === "messenger"
+                  ? ['[role="navigation"] [role="row"]', '[aria-label*="Chats" i] [role="row"]', '[role="grid"] [role="row"]']
+                  : ['.chat-list .ListItem', '.chatlist a.chatlist-chat', '.ChatList .Chat'];
+            for (const s of selectors) {
+              const items = Array.from(document.querySelectorAll(s)).filter(isVis);
+              if (items.length) return items;
+            }
+            return [];
+          }
+
+          async function openContactChat(name) {
+            const target = name.trim().toLowerCase();
+            // 1. Check already-visible chat list first
+            const items = getChatItems();
+            const direct = items.find((el) => (el.innerText || "").toLowerCase().includes(target));
+            if (direct) {
+              const clickTarget = direct.querySelector("a, [role='link'], [role='button']") || direct;
+              clickTarget.scrollIntoView({ behavior: "instant", block: "center" });
+              clickTarget.click();
+              await sleep(450);
+              return true;
+            }
+            // 2. Use platform search bar
+            const search = findSearchBox();
+            if (!search) return false;
+            search.click();
+            search.focus();
+            if ("value" in search) {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+              if (setter) setter.call(search, "");
+              else search.value = "";
+              search.dispatchEvent(new Event("input", { bubbles: true }));
+            } else {
+              document.execCommand("selectAll", false, null);
+              document.execCommand("delete", false, null);
+            }
+            insertRichText(search, name);
+            await sleep(750);
+
+            const searchResults = getChatItems();
+            const match =
+              searchResults.find((el) => (el.innerText || "").toLowerCase().includes(target)) || searchResults[0];
+            if (match) {
+              (match.querySelector("a, [role='link'], [role='button']") || match).click();
+              await sleep(450);
+              return true;
+            }
+            // Fallback: press Enter on search
+            pressEnterOn(search);
+            await sleep(450);
+            return true;
+          }
+
+          if (action === "list_chats") {
+            const items = getChatItems().slice(0, limit);
+            const chats = items.map((el, i) => {
+              const lines = (el.innerText || "")
+                .split(/\n+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              const title = lines[0] || "Unknown";
+              const preview = lines.slice(1, 3).join(" · ").slice(0, 80);
+              return { index: i + 1, name: title.slice(0, 50), preview };
+            });
+            return { ok: true, platform: plat, count: chats.length, chats };
+          }
+
+          if (action === "open_chat") {
+            if (!contact) return { ok: false, error: "'contact' is required for open_chat." };
+            const opened = await openContactChat(contact);
+            if (!opened) return { ok: false, error: `Could not find chat for '${contact}' on ${plat}.` };
+            return { ok: true, platform: plat, opened: contact };
+          }
+
+          if (action === "read_messages") {
+            if (contact) await openContactChat(contact);
+            const msgSelectors =
+              plat === "whatsapp"
+                ? ['[data-testid="msg-container"]', 'div.message-in, div.message-out']
+                : plat === "messenger"
+                  ? ['[role="main"] [role="row"]', '[data-scope="messages_table"] [role="row"]']
+                  : ['.Message', '.message', '.bubbles-group .bubble'];
+            let nodes = [];
+            for (const s of msgSelectors) {
+              const found = Array.from(document.querySelectorAll(s)).filter(isVis);
+              if (found.length) {
+                nodes = found;
+                break;
+              }
+            }
+            const recent = nodes.slice(-limit).map((el) => {
+              const cls = (el.className || "").toString().toLowerCase();
+              const isOut =
+                cls.includes("message-out") ||
+                cls.includes("own") ||
+                cls.includes("is-out") ||
+                Boolean(el.closest?.(".message-out, .own, .is-out"));
+              const txt = (el.innerText || "").replace(/\n+/g, " | ").trim().slice(0, 260);
+              return { dir: isOut ? "OUT" : "IN", text: txt };
+            }).filter((m) => m.text);
+            return { ok: true, platform: plat, count: recent.length, messages: recent };
+          }
+
+          if (action === "send_message") {
+            if (!text) return { ok: false, error: "'text' is required for send_message." };
+            if (contact) {
+              const opened = await openContactChat(contact);
+              if (!opened) return { ok: false, error: `Could not open chat '${contact}' on ${plat}.` };
+            }
+            const composer = findComposer();
+            if (!composer) {
+              return { ok: false, error: `Message input box not found on ${plat}. Open a chat first or pass 'contact'.` };
+            }
+            insertRichText(composer, text);
+            await sleep(150);
+
+            if (!dryRun) {
+              // Try explicit Send button first, otherwise press Enter
+              const sendSelectors =
+                plat === "whatsapp"
+                  ? ['button[aria-label="Send" i]', 'span[data-icon="send"]']
+                  : plat === "messenger"
+                    ? ['div[aria-label="Press enter to send" i]', 'button[aria-label*="Send" i]']
+                    : ['button.send', 'button[aria-label*="Send" i]', 'button[title*="Send" i]'];
+              let sent = false;
+              for (const s of sendSelectors) {
+                const btn = Array.from(document.querySelectorAll(s)).find(isVis);
+                if (btn) {
+                  (btn.closest("button, [role='button']") || btn).click();
+                  sent = true;
+                  break;
+                }
+              }
+              if (!sent) pressEnterOn(composer);
+            }
+            return { ok: true, platform: plat, contact: contact || "(active chat)", sent: !dryRun, textLength: text.length };
+          }
+
+          if (action === "click_send_media") {
+            await sleep(400);
+            if (text) {
+              const cap = Array.from(
+                document.querySelectorAll('div[contenteditable="true"][aria-label*="caption" i], div[contenteditable="true"][role="textbox"]')
+              ).find(isVis);
+              if (cap) {
+                insertRichText(cap, text);
+                await sleep(150);
+              }
+            }
+            const sendBtn = Array.from(
+              document.querySelectorAll('div[role="button"][aria-label="Send" i], button[aria-label="Send" i], span[data-icon="send"], button.send')
+            ).find(isVis);
+            if (sendBtn && !dryRun) {
+              (sendBtn.closest("button, [role='button']") || sendBtn).click();
+              return { ok: true, platform: plat, mediaSent: true };
+            }
+            return { ok: true, platform: plat, mediaSent: false, note: "File attached; click Send if preview modal is open." };
+          }
+
+          return { ok: false, error: `Unknown chat_app action: ${action}` };
+        },
+      });
+
+      if (!result.ok) throw new Error(result.error);
+      if (maskSensitive && Array.isArray(result.messages)) {
+        for (const m of result.messages) m.text = maskSensitiveText(m.text);
+      }
+      return { tabId: tab.id, ...result };
     }
 
     case "manage_downloads": {

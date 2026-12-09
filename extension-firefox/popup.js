@@ -19,6 +19,7 @@ const bankSub = document.getElementById("bankSub");
 const blockBankingToggle = document.getElementById("blockBankingToggle");
 const maskSensitiveToggle = document.getElementById("maskSensitiveToggle");
 const highlightActionsToggle = document.getElementById("highlightActionsToggle");
+const allowMessagingToggle = document.getElementById("allowMessagingToggle");
 const domainModeSelect = document.getElementById("domainModeSelect");
 const domainsLabel = document.getElementById("domainsLabel");
 const domainsTextarea = document.getElementById("domainsTextarea");
@@ -148,6 +149,7 @@ function renderState(data) {
   blockBankingToggle.checked = bankOn;
   maskSensitiveToggle.checked = Boolean(priv.maskSensitiveData);
   highlightActionsToggle.checked = Boolean(priv.highlightActions);
+  allowMessagingToggle.checked = priv.allowMessagingApps !== false;
 
   const mode = priv.domainMode === "allowlist" ? "allowlist" : "blocklist";
   const port = cfg.port || 18923;
@@ -235,6 +237,9 @@ maskSensitiveToggle.addEventListener("change", () => {
 });
 highlightActionsToggle.addEventListener("change", () => {
   updateConfig({ privacy: { highlightActions: highlightActionsToggle.checked } });
+});
+allowMessagingToggle.addEventListener("change", () => {
+  updateConfig({ privacy: { allowMessagingApps: allowMessagingToggle.checked } });
 });
 domainModeSelect.addEventListener("change", () => {
   isEditingText = false;
