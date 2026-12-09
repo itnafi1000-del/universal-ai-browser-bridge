@@ -10,6 +10,7 @@ const DEFAULT_CONFIG = {
     screenshot: true, // take_screenshot
     mouse: true,      // click, dblclick, right-click, hover, drag, wheel, scroll, select
     keyboard: true,   // type_text, press_key & shortcuts
+    files: true,      // upload_file (input[type=file] & HTML5 drag-and-drop)
     navigate: true,   // open_tab, switch_tab, close_tab, navigate
     debug: true,      // get_console_logs, get_network_requests
     script: true,     // execute_script
@@ -61,6 +62,9 @@ const ACTION_PERMISSION_MAP = {
   wait_for_selector: "mouse",
   type_text: "keyboard",
   press_key: "keyboard",
+  upload_file_init: "files",
+  upload_file_chunk: "files",
+  upload_file_commit: "files",
   open_tab: "navigate",
   switch_tab: "navigate",
   close_tab: "navigate",
@@ -250,7 +254,9 @@ async function connect() {
       try {
         const result = await handleAction(msg.action, msg.params || {}, cfg);
         sendResponse(msg.id, result, null);
-        await addLog(agentName, msg.action, summarizeParams(msg.params), true);
+        if (msg.action !== "upload_file_init" && msg.action !== "upload_file_chunk") {
+          await addLog(agentName, msg.action, summarizeParams(msg.params), true);
+        }
       } catch (err) {
         const errMsg = err?.message || String(err);
         sendResponse(msg.id, null, errMsg);
@@ -292,6 +298,7 @@ function sendResponse(id, result, error) {
 
 function summarizeParams(params) {
   if (!params) return "";
+  if (params.fileName) return params.fileName;
   if (params.url) return params.url;
   if (params.key) {
     const mods = [
@@ -1372,6 +1379,165 @@ async function handleAction(action, params, config) {
       );
       if (!result.ok) throw new Error(result.error);
       return { tabId: tab.id, result: result.value };
+    }
+
+    case "upload_file_init": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [params.uploadId],
+        func: (uploadId) => {
+          if (!window.__UAB_UPLOADS__) window.__UAB_UPLOADS__ = {};
+          window.__UAB_UPLOADS__[uploadId] = [];
+        },
+      });
+      return { ok: true, tabId: tab.id, uploadId: params.uploadId };
+    }
+
+    case "upload_file_chunk": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [params.uploadId, params.chunkBase64],
+        func: (uploadId, chunkBase64) => {
+          if (!window.__UAB_UPLOADS__ || !window.__UAB_UPLOADS__[uploadId]) {
+            return { ok: false, error: "Upload session not initialized" };
+          }
+          const bin = atob(chunkBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          window.__UAB_UPLOADS__[uploadId].push(bytes);
+          return { ok: true, chunks: window.__UAB_UPLOADS__[uploadId].length };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "upload_file_commit": {
+      const tab = await resolveTab(params.tabId, config);
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [
+          params.uploadId,
+          params.fileName,
+          params.mimeType || "application/octet-stream",
+          params.selector || null,
+          params.mode || "auto",
+          highlight,
+        ],
+        func: (uploadId, fileName, mimeType, selector, mode, doHighlight) => {
+          function deepQuery(root, sel) {
+            const direct = root.querySelector(sel);
+            if (direct) return direct;
+            const all = root.querySelectorAll("*");
+            for (const el of all) {
+              if (el.shadowRoot) {
+                const found = deepQuery(el.shadowRoot, sel);
+                if (found) return found;
+              }
+            }
+            return null;
+          }
+
+          function flashBox(el, label) {
+            if (!doHighlight || !el) return;
+            const rect = el.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return;
+            const box = document.createElement("div");
+            Object.assign(box.style, {
+              position: "fixed",
+              left: `${rect.left - 2}px`,
+              top: `${rect.top - 2}px`,
+              width: `${rect.width + 4}px`,
+              height: `${rect.height + 4}px`,
+              border: "2px solid #16a34a",
+              borderRadius: "8px",
+              boxShadow: "0 0 14px rgba(22,163,74,0.65)",
+              pointerEvents: "none",
+              zIndex: "2147483647",
+            });
+            const tag = document.createElement("span");
+            tag.textContent = label;
+            Object.assign(tag.style, {
+              position: "absolute",
+              top: "-18px",
+              left: "0",
+              background: "#16a34a",
+              color: "#fff",
+              fontSize: "10px",
+              fontFamily: "sans-serif",
+              padding: "1px 6px",
+              borderRadius: "4px",
+            });
+            box.appendChild(tag);
+            document.documentElement.appendChild(box);
+            setTimeout(() => box.remove(), 650);
+          }
+
+          const chunks = window.__UAB_UPLOADS__?.[uploadId];
+          if (!chunks) return { ok: false, error: "Upload session expired or missing" };
+          delete window.__UAB_UPLOADS__[uploadId];
+
+          const file = new File(chunks, fileName, { type: mimeType, lastModified: Date.now() });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+
+          // Resolve target element (piercing open Shadow DOMs like YouTube Studio)
+          let target = selector ? deepQuery(document, selector) : null;
+          if (!target && mode !== "drop") {
+            target = deepQuery(document, 'input[type="file"]');
+          }
+          if (!target && mode === "drop") {
+            target =
+              deepQuery(document, '[role="dialog"], [draggable], .dropzone, #content, main') || document.body;
+          }
+
+          if (!target) {
+            return {
+              ok: false,
+              error: selector
+                ? `Upload target not found: ${selector}`
+                : "No <input type='file'> found on page. Open the upload dialog first or pass a dropzone selector with mode='drop'.",
+            };
+          }
+
+          const isFileInput =
+            target.tagName.toLowerCase() === "input" && (target.type || "").toLowerCase() === "file";
+          const useInput = mode === "input" || (mode === "auto" && isFileInput);
+
+          if (useInput) {
+            if (!isFileInput) {
+              const nested = deepQuery(target, 'input[type="file"]');
+              if (!nested) return { ok: false, error: `Element is not an <input type="file">: ${selector}` };
+              target = nested;
+            }
+            target.files = dt.files;
+            target.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+            target.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+            flashBox(target.parentElement || target, `AI: uploaded ${fileName}`);
+            return { ok: true, method: "input", targetTag: target.tagName.toLowerCase(), fileCount: target.files.length };
+          }
+
+          // HTML5 Drag & Drop mode
+          const rect = target.getBoundingClientRect();
+          const cx = Math.round(rect.left + rect.width / 2);
+          const cy = Math.round(rect.top + rect.height / 2);
+          flashBox(target, `AI: dropped ${fileName}`);
+
+          const evOpts = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, dataTransfer: dt };
+          target.dispatchEvent(new DragEvent("dragenter", evOpts));
+          target.dispatchEvent(new DragEvent("dragover", evOpts));
+          target.dispatchEvent(new DragEvent("drop", evOpts));
+
+          return { ok: true, method: "drop", targetTag: target.tagName.toLowerCase(), x: cx, y: cy };
+        },
+      });
+      if (!result.ok) throw new Error(result.error);
+      return { tabId: tab.id, ...result };
     }
 
     case "take_screenshot": {

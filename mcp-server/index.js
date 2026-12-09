@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -7,7 +9,38 @@ import { z } from "zod";
 const PORT = Number(process.env.CHROME_BRIDGE_PORT || 18923);
 const HOST = "127.0.0.1";
 const REQUEST_TIMEOUT_MS = Number(process.env.CHROME_BRIDGE_TIMEOUT_MS || 25000);
+const MAX_UPLOAD_MB = Number(process.env.CHROME_BRIDGE_MAX_UPLOAD_MB || 150);
+const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks for smooth large-video transfers
 const AUTH_TOKEN = (process.env.CHROME_BRIDGE_TOKEN || "").trim();
+
+const MIME_MAP = {
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".json": "application/json",
+  ".csv": "text/csv",
+  ".txt": "text/plain",
+  ".srt": "application/x-subrip",
+  ".vtt": "text/vtt",
+};
+
+function guessMimeType(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  return MIME_MAP[ext] || "application/octet-stream";
+}
 
 let localAgentName = process.env.CHROME_BRIDGE_AGENT_NAME || "MCP Agent";
 
@@ -114,7 +147,7 @@ function dispatchToExtensionFromHub({ action, params, agentName, timeoutMs, peer
 
 function startHub() {
   mode = "hub";
-  wss = new WebSocketServer({ host: HOST, port: PORT });
+  wss = new WebSocketServer({ host: HOST, port: PORT, maxPayload: 32 * 1024 * 1024 });
 
   wss.on("listening", () => {
     log(
@@ -451,7 +484,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.0.0",
+  version: "2.1.0",
 });
 
 server.server.oninitialized = () => {
@@ -879,6 +912,102 @@ server.tool(
   }
 );
 
+// --- 22. Local File Upload & Drag-and-Drop ---
+server.tool(
+  "upload_file",
+  "Upload a local file from the user's computer to a website (YouTube Studio, forms, dropzones) via <input type='file'> or HTML5 drag-and-drop. Streams in 2MB chunks to support videos and images.",
+  {
+    filePath: z.string().describe("Absolute path to the local file on the computer (e.g. C:/Videos/short.mp4)."),
+    selector: z
+      .string()
+      .optional()
+      .describe("Optional CSS selector for <input type='file'> or a dropzone element. Auto-detects file input if omitted."),
+    mode: z
+      .enum(["auto", "input", "drop"])
+      .optional()
+      .default("auto")
+      .describe("'auto' uses <input type='file'> if matched/present, otherwise dispatches HTML5 drag-and-drop on selector."),
+    mimeType: z.string().optional().describe("Optional MIME type override (auto-detected from file extension)."),
+    tabId: z.number().int().optional().describe("Target tab ID (defaults to active tab)."),
+  },
+  async ({ filePath, selector, mode, mimeType, tabId }) => {
+    try {
+      const resolvedPath = path.resolve(filePath);
+      if (!fs.existsSync(resolvedPath)) {
+        return errorResult(new Error(`Local file not found: ${resolvedPath}`));
+      }
+      const stat = fs.statSync(resolvedPath);
+      if (!stat.isFile()) {
+        return errorResult(new Error(`Path is not a file: ${resolvedPath}`));
+      }
+      const maxBytes = MAX_UPLOAD_MB * 1024 * 1024;
+      if (stat.size > maxBytes) {
+        return errorResult(
+          new Error(`File is ${(stat.size / 1024 / 1024).toFixed(1)} MB, exceeding MAX_UPLOAD_MB (${MAX_UPLOAD_MB} MB).`)
+        );
+      }
+
+      const fileName = path.basename(resolvedPath);
+      const mime = mimeType || guessMimeType(resolvedPath);
+      const uploadId = `uab_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+      await sendCommand("upload_file_init", {
+        uploadId,
+        fileName,
+        mimeType: mime,
+        totalSize: stat.size,
+        tabId,
+      });
+
+      const fd = fs.openSync(resolvedPath, "r");
+      try {
+        const buffer = Buffer.allocUnsafe(Math.min(UPLOAD_CHUNK_BYTES, Math.max(stat.size, 1)));
+        let offset = 0;
+        let chunkIndex = 0;
+        while (offset < stat.size) {
+          const toRead = Math.min(UPLOAD_CHUNK_BYTES, stat.size - offset);
+          const bytesRead = fs.readSync(fd, buffer, 0, toRead, offset);
+          if (bytesRead <= 0) break;
+          const chunkBase64 = buffer.subarray(0, bytesRead).toString("base64");
+          await sendCommand(
+            "upload_file_chunk",
+            { uploadId, chunkBase64, chunkIndex, tabId },
+            Math.max(REQUEST_TIMEOUT_MS, 45000)
+          );
+          offset += bytesRead;
+          chunkIndex++;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      const result = await sendCommand(
+        "upload_file_commit",
+        {
+          uploadId,
+          fileName,
+          mimeType: mime,
+          selector: selector || null,
+          mode: mode || "auto",
+          tabId,
+        },
+        Math.max(REQUEST_TIMEOUT_MS, 45000)
+      );
+
+      return textResult({
+        uploaded: true,
+        filePath: resolvedPath,
+        fileName,
+        mimeType: mime,
+        sizeBytes: stat.size,
+        ...result,
+      });
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log("Universal MCP stdio server v2.0.0 started (21 tools)");
+log("Universal MCP stdio server v2.1.0 started (22 tools)");

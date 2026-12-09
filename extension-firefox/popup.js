@@ -9,6 +9,7 @@ const permRead = document.getElementById("permRead");
 const permScreenshot = document.getElementById("permScreenshot");
 const permMouse = document.getElementById("permMouse");
 const permKeyboard = document.getElementById("permKeyboard");
+const permFiles = document.getElementById("permFiles");
 const permNavigate = document.getElementById("permNavigate");
 const permDebug = document.getElementById("permDebug");
 const permScript = document.getElementById("permScript");
@@ -95,6 +96,7 @@ function renderState(data) {
   permScreenshot.checked = Boolean(perms.screenshot);
   permMouse.checked = Boolean(perms.mouse);
   permKeyboard.checked = Boolean(perms.keyboard);
+  permFiles.checked = Boolean(perms.files);
   permNavigate.checked = Boolean(perms.navigate);
   permDebug.checked = Boolean(perms.debug);
   permScript.checked = Boolean(perms.script);
@@ -104,6 +106,7 @@ function renderState(data) {
     Boolean(perms.screenshot) &&
     Boolean(perms.mouse) &&
     Boolean(perms.keyboard) &&
+    Boolean(perms.files) &&
     Boolean(perms.navigate) &&
     Boolean(perms.debug) &&
     Boolean(perms.script);
@@ -156,6 +159,7 @@ function pushConfig(includeTextFields = false) {
       screenshot: permScreenshot.checked,
       mouse: permMouse.checked,
       keyboard: permKeyboard.checked,
+      files: permFiles.checked,
       navigate: permNavigate.checked,
       debug: permDebug.checked,
       script: permScript.checked,
@@ -186,7 +190,7 @@ enabledToggle.addEventListener("change", () => pushConfig(false));
 
 fullAccessToggle.addEventListener("change", () => {
   const on = fullAccessToggle.checked;
-  [permRead, permScreenshot, permMouse, permKeyboard, permNavigate, permDebug, permScript].forEach(
+  [permRead, permScreenshot, permMouse, permKeyboard, permFiles, permNavigate, permDebug, permScript].forEach(
     (el) => (el.checked = on)
   );
   pushConfig(false);
@@ -197,6 +201,7 @@ fullAccessToggle.addEventListener("change", () => {
   permScreenshot,
   permMouse,
   permKeyboard,
+  permFiles,
   permNavigate,
   permDebug,
   permScript,
