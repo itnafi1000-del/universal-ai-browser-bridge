@@ -1,22 +1,23 @@
 <div align="center">
 
-# 🌐 Universal AI Browser Bridge (v2.5)
+# 🌐 Universal AI Browser Bridge (v2.6)
 
-**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, always-on, permission-controlled access to your real browser (Live Red/Blue Border & Animated AI Cursor, Auto-Diff Snapshots, Batch Actions, full Mouse & Keyboard controls, UNLIMITED-size File Upload, and Console/Network debugging).**
+**Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, always-on, permission-controlled access to your real browser (Live Red/Blue Border & Animated AI Cursor, Auto-Diff Snapshots, Batch Actions, full Mouse & Keyboard controls, UNLIMITED-size File Upload & Download Control, and Console/Network debugging).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-2.5.0-111318)](#whats-new-in-v25)
+[![Version](https://img.shields.io/badge/Version-2.6.0-111318)](#whats-new-in-v26)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#step-3-install-the-browser-extension)
-[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-24%20Tools-8B5CF6)](#complete-mcp-tool-reference-24-tools)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-25%20Tools-8B5CF6)](#complete-mcp-tool-reference-25-tools)
 [![Multi-Agent Hub](https://img.shields.io/badge/Multi--Agent-Simultaneous%20Hub-16A34A)](#architecture)
 
 </div>
 
 ---
 
-## ✨ What's New in v2.5 (Live Visual Safety Overlay & AI Cursor)
+## ✨ What's New in v2.6 (Full Download Control + Live Visual Overlay)
 
+- **⬇️ Full Download Control (`manage_downloads`):** Start silent downloads from any URL, list recent/active downloads in compact 1-line format, `wait` for completion to retrieve the exact saved file path on disk, or `pause`/`resume`/`cancel`/`show`/`erase` downloads — controlled via the Dashboard **FILES** toggle.
 - **🔴/🔵 Live Viewport Border & Status Pill:** Never accidentally click while the AI is working!
   - **Red Border (`#ef4444`) + `● AI WORKING` + red `RUN` toolbar badge:** AI is actively interacting with the page.
   - **Blue Border (`#2563eb`) + `● AI READY` + blue `ON` toolbar badge:** AI is idle — safe for you to click!
@@ -241,7 +242,7 @@ Click the extension icon anytime to manage permissions in real time:
 
 ---
 
-## 🧰 Complete MCP Tool Reference (24 Tools)
+## 🧰 Complete MCP Tool Reference (25 Tools)
 
 | Tool | Permission Group | Description |
 | --- | --- | --- |
@@ -262,6 +263,7 @@ Click the extension icon anytime to manage permissions in real time:
 | `type_text` | Keyboard | Fill `<input>`, `<textarea>`, or `contenteditable` (React/Vue/Angular safe) |
 | `press_key` | Keyboard | Press any key or shortcut (`Ctrl+K`, `Shift+Tab`, `Escape`, `Enter`, arrows) |
 | `upload_file` | Files | Attach unlimited-size local files directly from disk via CDP (Shadow DOM safe for YouTube Studio) with automatic chunked HTML5 drag-and-drop fallback |
+| `manage_downloads` | Files | Download URLs, list downloads, wait for completion (returns exact local file path), pause/resume/cancel/show/erase |
 | `open_tab` | Navigate | Open a new tab and wait for load |
 | `switch_tab` | Navigate | Focus a tab and its browser window |
 | `close_tab` | Navigate | Close a tab by `tabId` |

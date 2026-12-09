@@ -24,6 +24,7 @@ const CORE_TOOLS = new Set([
   "type_text",
   "batch_actions",
   "upload_file",
+  "manage_downloads",
   "take_screenshot",
 ]);
 const AUTOMATION_TOOLS = new Set([
@@ -530,7 +531,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.4.0",
+  version: "2.6.0",
 });
 
 server.server.oninitialized = () => {
@@ -1204,6 +1205,44 @@ registerTool(
   }
 );
 
+// --- 25. Full Browser Download Control ---
+registerTool(
+  "manage_downloads",
+  "Control browser downloads: start a download from a URL ('download'), list recent downloads ('list'), wait for a download to finish and get its exact local file path ('wait'), or pause/resume/cancel/show/erase by downloadId.",
+  {
+    action: z
+      .enum(["list", "download", "wait", "pause", "resume", "cancel", "show", "erase"])
+      .default("list")
+      .describe("Download operation to perform."),
+    url: z.string().url().optional().describe("URL to download (required for action='download')."),
+    filename: z.string().optional().describe("Optional relative filename/subfolder inside Downloads folder."),
+    saveAs: z.boolean().optional().default(false).describe("Prompt Save As dialog (default false = silent download)."),
+    downloadId: z.number().int().optional().describe("Target download ID (for wait/pause/resume/cancel/show/erase)."),
+    state: z.enum(["all", "in_progress", "complete", "interrupted"]).optional().default("all"),
+    limit: z.number().int().optional().default(15),
+    timeoutMs: z.number().int().optional().default(30000).describe("Max wait time in ms for action='wait'."),
+  },
+  async (params) => {
+    try {
+      const timeout =
+        params.action === "wait" ? Math.max(REQUEST_TIMEOUT_MS, (params.timeoutMs || 30000) + 5000) : REQUEST_TIMEOUT_MS;
+      const res = await sendCommand("manage_downloads", params, timeout);
+      if (params.action === "list" && Array.isArray(res)) {
+        const lines = res
+          .map(
+            (d) =>
+              `#${d.id} [${d.state}${d.paused ? ",paused" : ""}] ${d.filename || d.url} (${d.bytesReceived}/${d.totalBytes})`
+          )
+          .join("\n");
+        return textResult(lines || "No recent downloads.");
+      }
+      return textResult(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Universal MCP stdio server v2.4.0 started (profile=${PROFILE})`);
+log(`Universal MCP stdio server v2.6.0 started (profile=${PROFILE})`);

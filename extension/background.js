@@ -68,6 +68,7 @@ const ACTION_PERMISSION_MAP = {
   upload_file_init: "files",
   upload_file_chunk: "files",
   upload_file_commit: "files",
+  manage_downloads: "files",
   open_tab: "navigate",
   switch_tab: "navigate",
   close_tab: "navigate",
@@ -262,6 +263,7 @@ async function connect() {
       const isVisualAction =
         msg.action !== "status" &&
         msg.action !== "list_tabs" &&
+        msg.action !== "manage_downloads" &&
         msg.action !== "upload_file_init" &&
         msg.action !== "upload_file_chunk";
       let overlayTabId = null;
@@ -1799,6 +1801,114 @@ async function handleAction(action, params, config) {
       );
       if (!result.ok) throw new Error(result.error);
       return { tabId: tab.id, result: result.value };
+    }
+
+    case "manage_downloads": {
+      if (!api.downloads) throw new Error("Downloads API is not available in this browser.");
+      const op = params.action || "list";
+
+      if (op === "download") {
+        if (!params.url) throw new Error("'url' is required for download action.");
+        const blockReason = isDomainBlocked(params.url, config);
+        if (blockReason) throw new Error(`${blockReason}: ${params.url}`);
+        const opts = {
+          url: params.url,
+          saveAs: Boolean(params.saveAs),
+          conflictAction: "uniquify",
+        };
+        if (params.filename) opts.filename = params.filename;
+        const downloadId = await api.downloads.download(opts);
+        return { ok: true, downloadId, url: params.url };
+      }
+
+      if (op === "list") {
+        const limit = Math.min(Number(params.limit) || 15, 50);
+        const query = { orderBy: ["-startTime"], limit };
+        if (params.state && params.state !== "all") query.state = params.state;
+        const items = await api.downloads.search(query);
+        return items.map((d) => ({
+          id: d.id,
+          state: d.state,
+          filename: d.filename,
+          url: d.url,
+          bytesReceived: d.bytesReceived,
+          totalBytes: d.totalBytes,
+          paused: d.paused,
+          error: d.error || undefined,
+        }));
+      }
+
+      if (op === "wait") {
+        const timeoutMs = Math.min(Number(params.timeoutMs) || 30000, 120000);
+        let targetId = params.downloadId ?? null;
+        if (targetId == null) {
+          const recent = await api.downloads.search({ orderBy: ["-startTime"], limit: 1 });
+          if (!recent.length) throw new Error("No recent downloads found to wait for.");
+          targetId = recent[0].id;
+        }
+        const check = async () => {
+          const [item] = await api.downloads.search({ id: targetId });
+          return item || null;
+        };
+        const initial = await check();
+        if (!initial) throw new Error(`Download #${targetId} not found.`);
+        if (initial.state === "complete" || initial.state === "interrupted") {
+          return {
+            ok: initial.state === "complete",
+            id: initial.id,
+            state: initial.state,
+            filename: initial.filename,
+            totalBytes: initial.totalBytes,
+            error: initial.error || undefined,
+          };
+        }
+        return await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            api.downloads.onChanged.removeListener(onChanged);
+            reject(new Error(`Timed out after ${timeoutMs}ms waiting for download #${targetId}`));
+          }, timeoutMs);
+          async function onChanged(delta) {
+            if (delta.id !== targetId || !delta.state) return;
+            if (delta.state.current === "complete" || delta.state.current === "interrupted") {
+              clearTimeout(timer);
+              api.downloads.onChanged.removeListener(onChanged);
+              const done = await check();
+              resolve({
+                ok: done?.state === "complete",
+                id: targetId,
+                state: done?.state || delta.state.current,
+                filename: done?.filename || "",
+                totalBytes: done?.totalBytes || 0,
+                error: done?.error || undefined,
+              });
+            }
+          }
+          api.downloads.onChanged.addListener(onChanged);
+        });
+      }
+
+      if (params.downloadId == null) throw new Error(`'downloadId' is required for '${op}'.`);
+      if (op === "pause") {
+        await api.downloads.pause(params.downloadId);
+        return { ok: true, downloadId: params.downloadId, action: "pause" };
+      }
+      if (op === "resume") {
+        await api.downloads.resume(params.downloadId);
+        return { ok: true, downloadId: params.downloadId, action: "resume" };
+      }
+      if (op === "cancel") {
+        await api.downloads.cancel(params.downloadId);
+        return { ok: true, downloadId: params.downloadId, action: "cancel" };
+      }
+      if (op === "show") {
+        api.downloads.show(params.downloadId);
+        return { ok: true, downloadId: params.downloadId, action: "show" };
+      }
+      if (op === "erase") {
+        await api.downloads.erase({ id: params.downloadId });
+        return { ok: true, downloadId: params.downloadId, action: "erase" };
+      }
+      throw new Error(`Unknown manage_downloads action: ${op}`);
     }
 
     case "upload_file_direct": {
