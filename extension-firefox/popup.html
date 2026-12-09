@@ -7,222 +7,255 @@
 </head>
 <body>
   <div class="app">
+    <!-- Top Header -->
     <header class="header">
-      <div class="brand">
-        <div class="logo">AI</div>
-        <div>
-          <h1>Universal Browser Bridge <span class="ver">v2.2</span></h1>
-          <p class="subtitle">Antigravity • Claude • Codex • Cursor</p>
-        </div>
+      <div class="title-wrap">
+        <h1>Browser Bridge</h1>
+        <span class="ver">v2.2</span>
       </div>
-      <span id="statusBadge" class="badge disconnected">Offline</span>
+      <button id="statusBadge" class="status-pill disconnected" title="Click to reconnect">
+        <span class="dot"></span>
+        <span id="statusText">OFFLINE</span>
+      </button>
     </header>
 
-    <div class="agents-bar">
-      <span class="agents-label">Connected Agents:</span>
-      <div id="agentsList" class="agents-chips">
-        <span class="chip muted">None</span>
-      </div>
+    <!-- Quick Control Cards (3-column monochrome cards like reference) -->
+    <div class="section-label">QUICK CONTROLS</div>
+    <div class="quick-grid">
+      <button id="powerCard" class="qcard" type="button" title="Toggle Bridge Power">
+        <div class="qcard-top">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+            <line x1="12" y1="2" x2="12" y2="12"></line>
+          </svg>
+          <span class="qcard-tag" id="powerTag">OFF</span>
+        </div>
+        <div class="qcard-title">Power</div>
+        <div class="qcard-sub" id="powerSub">Paused</div>
+      </button>
+
+      <button id="fullAccessCard" class="qcard" type="button" title="Toggle Full Access Mode">
+        <div class="qcard-top">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="11" width="18" height="11" rx="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 9.9-1"></path>
+          </svg>
+          <span class="qcard-tag" id="accessCount">0/8</span>
+        </div>
+        <div class="qcard-title">Access</div>
+        <div class="qcard-sub" id="accessSub">Custom</div>
+      </button>
+
+      <button id="bankGuardCard" class="qcard" type="button" title="Toggle Banking & Finance Guard">
+        <div class="qcard-top">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <span class="qcard-tag" id="bankTag">ON</span>
+        </div>
+        <div class="qcard-title">Bank Guard</div>
+        <div class="qcard-sub" id="bankSub">Protected</div>
+      </button>
     </div>
 
-    <section class="master-card">
-      <div class="row">
-        <div>
-          <div class="master-title">Bridge Power</div>
-          <div class="hint">Instant kill-switch for all AI agents</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="enabledToggle" />
-          <span class="slider"></span>
-        </label>
-      </div>
-    </section>
+    <!-- Connected Agents Row -->
+    <div class="section-label">CONNECTED AGENTS</div>
+    <div id="agentsList" class="agents-row">
+      <span class="agent-pill empty">No agent connected</span>
+    </div>
 
-    <nav class="tabs">
-      <button class="tab active" data-tab="permissions">Permissions</button>
-      <button class="tab" data-tab="privacy">Privacy &amp; Bank</button>
-      <button class="tab" data-tab="activity">Activity</button>
+    <!-- Pill Segmented Tabs -->
+    <nav class="segmented">
+      <button class="seg-btn active" data-tab="permissions" type="button">CONTROLS</button>
+      <button class="seg-btn" data-tab="privacy" type="button">PRIVACY</button>
+      <button class="seg-btn" data-tab="activity" type="button">ACTIVITY</button>
     </nav>
 
-    <!-- TAB 1: PERMISSIONS -->
+    <!-- TAB 1: CONTROLS (4x2 Circular Icon Grid) -->
     <section id="tab-permissions" class="tab-panel active">
-      <div class="card highlight-card">
-        <div class="row">
-          <div>
-            <strong>Full Access Mode</strong>
-            <div class="hint">Enable all 8 browser capability groups at once</div>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="fullAccessToggle" />
-            <span class="slider accent"></span>
-          </label>
-        </div>
+      <div class="circle-grid">
+        <button class="citem" id="btnPermRead" data-perm="read" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </span>
+          <span class="clabel">READ</span>
+          <span class="cstate" id="stateRead">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermScreenshot" data-perm="screenshot" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+              <circle cx="12" cy="13" r="4"></circle>
+            </svg>
+          </span>
+          <span class="clabel">SCREEN</span>
+          <span class="cstate" id="stateScreenshot">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermMouse" data-perm="mouse" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M4 4l7 17 2.5-6.5L20 12 4 4z"></path>
+            </svg>
+          </span>
+          <span class="clabel">MOUSE</span>
+          <span class="cstate" id="stateMouse">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermKeyboard" data-perm="keyboard" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+              <line x1="6" y1="9" x2="6.01" y2="9"></line>
+              <line x1="10" y1="9" x2="10.01" y2="9"></line>
+              <line x1="14" y1="9" x2="14.01" y2="9"></line>
+              <line x1="18" y1="9" x2="18.01" y2="9"></line>
+              <line x1="7" y1="15" x2="17" y2="15"></line>
+            </svg>
+          </span>
+          <span class="clabel">KEYS</span>
+          <span class="cstate" id="stateKeyboard">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermFiles" data-perm="files" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </span>
+          <span class="clabel">UPLOAD</span>
+          <span class="cstate" id="stateFiles">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermNavigate" data-perm="navigate" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+              <line x1="3" y1="9" x2="21" y2="9"></line>
+            </svg>
+          </span>
+          <span class="clabel">TABS</span>
+          <span class="cstate" id="stateNavigate">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermDebug" data-perm="debug" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+          </span>
+          <span class="clabel">DEBUG</span>
+          <span class="cstate" id="stateDebug">ON</span>
+        </button>
+
+        <button class="citem" id="btnPermScript" data-perm="script" type="button">
+          <span class="circle">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <polyline points="16 18 22 12 16 6"></polyline>
+              <polyline points="8 6 2 12 8 18"></polyline>
+            </svg>
+          </span>
+          <span class="clabel">SCRIPT</span>
+          <span class="cstate" id="stateScript">ON</span>
+        </button>
       </div>
 
-      <div class="card perm-list">
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Read Pages &amp; Tabs</div>
-            <div class="hint">List tabs, read page text &amp; inspect DOM</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permRead" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Take Screenshots</div>
-            <div class="hint">Capture visible tab images for visual inspection</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permScreenshot" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Mouse Controls</div>
-            <div class="hint">Click, right/double-click, hover, drag-drop, wheel &amp; select</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permMouse" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Keyboard Controls</div>
-            <div class="hint">Type text, press keys &amp; shortcuts (Ctrl/Shift/Alt/Meta)</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permKeyboard" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">File Upload &amp; Drop</div>
-            <div class="hint">Unlimited-size direct disk upload (YouTube &amp; any site) + drop</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permFiles" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Tabs &amp; Navigation</div>
-            <div class="hint">Open, switch, close tabs &amp; navigate URLs</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permNavigate" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Console &amp; Network Debug</div>
-            <div class="hint">Read console logs, JS errors &amp; fetch/XHR requests</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permDebug" />
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="perm-item">
-          <div>
-            <div class="perm-title">Execute Custom JS</div>
-            <div class="hint">Run JavaScript inside pages for advanced tasks</div>
-          </div>
-          <label class="switch small">
-            <input type="checkbox" id="permScript" />
-            <span class="slider"></span>
-          </label>
-        </div>
-      </div>
+      <p class="footnote">Tap any capability circle to enable or disable it instantly.</p>
     </section>
 
-    <!-- TAB 2: PRIVACY & BANKING GUARD -->
+    <!-- TAB 2: PRIVACY & SECURITY -->
     <section id="tab-privacy" class="tab-panel">
-      <div class="card perm-list">
-        <div class="perm-item">
+      <div class="box">
+        <div class="toggle-row">
           <div>
-            <div class="perm-title">Block Banking &amp; Payment Sites</div>
-            <div class="hint">Auto-block banks, PayPal, Stripe, bKash, Nagad, checkout</div>
+            <div class="row-title">Block Banking &amp; Payment Sites</div>
+            <div class="row-sub">Banks, PayPal, Stripe, bKash, Nagad, checkout</div>
           </div>
-          <label class="switch small">
+          <label class="switch">
             <input type="checkbox" id="blockBankingToggle" />
-            <span class="slider warn"></span>
+            <span class="slider"></span>
           </label>
         </div>
 
-        <div class="perm-item">
+        <div class="toggle-row">
           <div>
-            <div class="perm-title">Mask Bank/Card Numbers &amp; Passwords</div>
-            <div class="hint">Redact 13–19 digit numbers, IBAN &amp; password inputs</div>
+            <div class="row-title">Mask Card/Bank Numbers &amp; Passwords</div>
+            <div class="row-sub">Redact 13–19 digit numbers, IBAN &amp; password fields</div>
           </div>
-          <label class="switch small">
+          <label class="switch">
             <input type="checkbox" id="maskSensitiveToggle" />
-            <span class="slider warn"></span>
+            <span class="slider"></span>
           </label>
         </div>
 
-        <div class="perm-item">
+        <div class="toggle-row">
           <div>
-            <div class="perm-title">Visual Action Highlighting</div>
-            <div class="hint">Flash a brief blue outline on elements when AI acts</div>
+            <div class="row-title">Visual Action Highlighting</div>
+            <div class="row-sub">Flash subtle outline when AI clicks or types</div>
           </div>
-          <label class="switch small">
+          <label class="switch">
             <input type="checkbox" id="highlightActionsToggle" />
             <span class="slider"></span>
           </label>
         </div>
       </div>
 
-      <div class="card">
-        <label for="domainModeSelect" class="label">Domain Access Mode</label>
+      <div class="box">
+        <label for="domainModeSelect" class="field-label">DOMAIN ACCESS MODE</label>
         <select id="domainModeSelect">
-          <option value="blocklist">Blocklist — Allow all except blocked domains</option>
-          <option value="allowlist">Allowlist — ONLY allow listed domains</option>
+          <option value="blocklist">Blocklist — Allow all except listed</option>
+          <option value="allowlist">Allowlist — ONLY allow listed sites</option>
         </select>
 
-        <label for="domainsTextarea" id="domainsLabel" class="label" style="margin-top: 8px;">
-          Blocked Domains <span class="hint-inline">(one per line)</span>
+        <label for="domainsTextarea" id="domainsLabel" class="field-label" style="margin-top: 9px;">
+          BLOCKED DOMAINS (ONE PER LINE)
         </label>
         <textarea id="domainsTextarea" rows="2" placeholder="mybank.com&#10;mail.google.com"></textarea>
 
-        <div class="grid-2" style="margin-top: 8px;">
+        <div class="grid-2" style="margin-top: 9px;">
           <div>
-            <label for="portInput" class="label">Hub Port</label>
+            <label for="portInput" class="field-label">HUB PORT</label>
             <input type="number" id="portInput" min="1024" max="65535" value="18923" />
           </div>
           <div>
-            <label for="tokenInput" class="label">Auth Token <span class="hint-inline">(optional)</span></label>
-            <input type="password" id="tokenInput" placeholder="CHROME_BRIDGE_TOKEN" />
+            <label for="tokenInput" class="field-label">AUTH TOKEN (OPT)</label>
+            <input type="password" id="tokenInput" placeholder="Optional secret" />
           </div>
         </div>
 
-        <div class="port-row" style="margin-top: 8px;">
-          <button id="savePrivacyBtn" class="btn primary" style="flex: 1;">Save Settings</button>
-          <button id="reconnectBtn" class="btn secondary">Reconnect</button>
+        <div class="btn-row" style="margin-top: 10px;">
+          <button id="savePrivacyBtn" class="btn solid" type="button">Save Settings</button>
+          <button id="reconnectBtn" class="btn dashed" type="button">Reconnect</button>
         </div>
       </div>
     </section>
 
-    <!-- TAB 3: ACTIVITY LOG -->
+    <!-- TAB 3: ACTIVITY -->
     <section id="tab-activity" class="tab-panel">
-      <div class="card">
-        <div class="log-header">
-          <strong>Live Command History</strong>
-          <button id="clearLogBtn" class="link-btn">Clear Log</button>
+      <div class="summary-grid">
+        <div class="scard dark">
+          <div class="scard-label">COMMANDS</div>
+          <div class="scard-val" id="cmdCount">0</div>
+          <div class="scard-sub">Recent session</div>
+        </div>
+        <div class="scard light">
+          <div class="scard-label">LOCAL HUB</div>
+          <div class="scard-val" id="portDisplay">:18923</div>
+          <div class="scard-sub">127.0.0.1 only</div>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="log-head">
+          <span class="field-label" style="margin: 0;">RECENT COMMANDS</span>
+          <button id="clearLogBtn" class="text-btn" type="button">Clear</button>
         </div>
         <ul id="logList" class="log-list">
           <li class="empty">No commands executed yet.</li>
