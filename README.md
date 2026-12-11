@@ -5,18 +5,21 @@
 **Give Antigravity, Claude, OpenAI Codex, Cursor, Windsurf — or any MCP AI agent — ultra-low-token, A-to-Z, permission-controlled access to your real browser (WhatsApp/Messenger/Telegram Chat, Live Red/Blue Border & AI Cursor, Auto-Diff Snapshots, Batch Actions, full Mouse & Keyboard, UNLIMITED File Upload & Downloads, History/Bookmarks/Window/Zoom, and Console/Network debugging).**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-2.8.0-111318)](#whats-new-in-v28)
+[![Version](https://img.shields.io/badge/Version-2.9.0-111318)](#whats-new-in-v29)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Manifest V3](https://img.shields.io/badge/Extension-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#step-3-install-the-browser-extension)
-[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-27%20Tools-8B5CF6)](#complete-mcp-tool-reference-27-tools)
+[![MCP Tools](https://img.shields.io/badge/MCP%20Tools-28%20Tools-8B5CF6)](#complete-mcp-tool-reference-28-tools)
 [![Multi-Agent Hub](https://img.shields.io/badge/Multi--Agent-Simultaneous%20Hub-16A34A)](#architecture)
 
 </div>
 
 ---
 
-## ✨ What's New in v2.8 (Complete A-to-Z Browser Control)
+## ✨ What's New in v2.9 (Flicker-Free Fluency, Copy Anything & Smart Browser Routing)
 
+- **📋 Copy Anything (`copy_content`):** Copy highlighted selection, any element (`ref`/selector, Shadow DOM safe), main article text, all code blocks, or Markdown URL directly to the **system clipboard (`Ctrl+V` ready)** and return it cleanly to the AI.
+- **✨ Fluent, Flicker-Free Operation:** Diff-based popup rendering (zero UI flicker or scroll jumps), 15s WebSocket heartbeat keep-alive, and quiet exponential-backoff reconnection (no rapid toolbar badge flashing).
+- **🧭 Smart Browser Routing Rule (`rules/browser-bridge-fast.md`):** Instructs Antigravity to use its built-in browser for general public sites and reserve `browser-bridge` strictly for your logged-in accounts and personal automations — always on lower-tier fast models (`flash_lite`/`flash`).
 - **🧭 Browser Utilities (`browser_utility`):** Search browsing history (`history_search`), search or add bookmarks (`bookmarks_search`, `bookmark_add`), adjust tab zoom (`set_zoom`), resize/maximize/minimize windows (`window_state`), and open new browser windows (`new_window`).
 - **💬 Messaging Apps Engine (`chat_app`):** Dedicated Lexical/Draft.js-safe automation for **WhatsApp Web**, **Messenger**, and **Telegram Web** — `open`, `list_chats`, `open_chat`, `read_messages` (`[IN]`/`[OUT]`), `send_message` (supports `dryRun: true` preview), and `send_file` (unlimited local media/file sending). Toggleable anytime via **Dashboard → PRIVACY → Allow Messaging Apps**.
 - **⬇️ Full Download Control (`manage_downloads`):** Start silent downloads from any URL, list recent/active downloads in compact 1-line format, `wait` for completion to retrieve the exact saved file path on disk, or `pause`/`resume`/`cancel`/`show`/`erase` downloads — controlled via the Dashboard **FILES** toggle.
@@ -244,13 +247,14 @@ Click the extension icon anytime to manage permissions in real time:
 
 ---
 
-## 🧰 Complete MCP Tool Reference (27 Tools)
+## 🧰 Complete MCP Tool Reference (28 Tools)
 
 | Tool | Permission Group | Description |
 | --- | --- | --- |
 | `browser_status` | Always | Connection health, connected agents, permissions & active tab summary |
 | `list_tabs` | Read | Compact one-line list of all open tabs across every browser window |
 | `page_snapshot` | Read | **Preferred low-token inspector (~85% fewer tokens):** compact `[e1]` refs (Shadow DOM & viewport-filtered) |
+| `copy_content` | Read | Copy highlighted selection, element (`ref`/selector), page text, code blocks, or URL to system clipboard + agent |
 | `batch_actions` | Mouse/Keys | Execute up to 20 sequential actions in 1 single LLM turn + return fresh snapshot |
 | `get_page_content` | Read | Extracts visible text (default 4000 chars; prefer `page_snapshot` for actions) |
 | `query_elements` | Read | Inspects elements matching a CSS selector (text, values, visibility, rect) |

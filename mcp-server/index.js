@@ -22,6 +22,7 @@ const CORE_TOOLS = new Set([
   "close_tab",
   "navigate",
   "page_snapshot",
+  "copy_content",
   "click_element",
   "type_text",
   "batch_actions",
@@ -534,7 +535,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.8.0",
+  version: "2.9.0",
 });
 
 server.server.oninitialized = () => {
@@ -694,7 +695,36 @@ registerTool(
   }
 );
 
-// --- 8-10. Observation & Screenshot ---
+// --- 8. Copy Anything from Browser (Selection, Element, Page, Code, or URL -> Clipboard + Agent) ---
+registerTool(
+  "copy_content",
+  "Copy text/code/HTML/URL from the active browser tab directly to the system clipboard (ready for Ctrl+V) and return it to the agent. Supports target: 'selection' (highlighted text), 'element' (by ref or CSS selector), 'page' (main article/body), 'code' (all code blocks), or 'url'.",
+  {
+    target: z
+      .enum(["page", "selection", "element", "code", "url"])
+      .optional()
+      .default("page")
+      .describe("What to copy from the page."),
+    ref: z.string().optional().describe("Element ref from page_snapshot (when target='element')."),
+    selector: z.string().optional().describe("CSS selector (when target='element')."),
+    asHtml: z.boolean().optional().default(false).describe("Copy HTML instead of plain text."),
+    markdown: z.boolean().optional().default(false).describe("Copy URL as [Title](URL) markdown link (when target='url')."),
+    toClipboard: z.boolean().optional().default(true).describe("Also write copied content to system clipboard."),
+    maxLength: z.number().int().optional().default(15000),
+    tabId: z.number().int().optional(),
+  },
+  async (params) => {
+    try {
+      const res = await sendCommand("copy_content", params);
+      const status = res.copiedToClipboard ? "copied to clipboard" : "extracted";
+      return textResult(`[tab #${res.tabId} | ${res.target} | ${res.length} chars | ${status}]\n${res.text}`);
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+// --- 9-11. Observation & Screenshot ---
 registerTool(
   "get_page_content",
   "Read visible page text (use page_snapshot instead for clicking/typing to save ~85% tokens).",
@@ -1356,4 +1386,4 @@ registerTool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Universal MCP stdio server v2.8.0 started (profile=${PROFILE})`);
+log(`Universal MCP stdio server v2.9.0 started (profile=${PROFILE})`);

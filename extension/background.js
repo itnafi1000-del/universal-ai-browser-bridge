@@ -52,6 +52,7 @@ const ACTION_PERMISSION_MAP = {
   status: null,
   list_tabs: "read",
   page_snapshot: "read",
+  copy_content: "read",
   get_page_content: "read",
   query_elements: "read",
   take_screenshot: "screenshot",
@@ -82,12 +83,14 @@ const ACTION_PERMISSION_MAP = {
 };
 
 const ALARM_NAME = "universal-bridge-keepalive";
-const PING_INTERVAL_MS = 20000;
-const RECONNECT_DELAY_MS = 3000;
+const PING_INTERVAL_MS = 15000;
+const BASE_RECONNECT_MS = 3000;
+const MAX_RECONNECT_MS = 20000;
 
 let ws = null;
 let pingTimer = null;
 let reconnectTimer = null;
+let reconnectDelay = BASE_RECONNECT_MS;
 let connectionState = "disconnected";
 let connectedAgents = [];
 let isWorking = false;
@@ -182,7 +185,7 @@ function disconnect(newState = "disconnected") {
   updateBadge(newState);
 }
 
-async function connect() {
+async function connect(showConnectingBadge = false) {
   const config = await getConfig();
   if (!config.enabled) {
     disconnect("paused");
@@ -194,18 +197,19 @@ async function connect() {
   }
 
   stopTimers();
-  updateBadge("connecting");
+  if (showConnectingBadge) updateBadge("connecting");
 
   const url = `ws://127.0.0.1:${config.port}`;
   try {
     ws = new WebSocket(url);
   } catch {
-    updateBadge("disconnected");
+    if (connectionState !== "disconnected") updateBadge("disconnected");
     scheduleReconnect();
     return;
   }
 
   ws.onopen = async () => {
+    reconnectDelay = BASE_RECONNECT_MS;
     const cfg = await getConfig();
     updateBadge("connected");
     try {
@@ -334,10 +338,12 @@ async function connect() {
 
 function scheduleReconnect() {
   if (reconnectTimer) return;
+  const delay = reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_MS);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    connect();
-  }, RECONNECT_DELAY_MS);
+    connect(false);
+  }, delay);
 }
 
 function sendResponse(id, result, error) {
@@ -1015,6 +1021,116 @@ async function handleAction(action, params, config) {
 
       if (maskSensitive && result.text) result.text = maskSensitiveText(result.text);
       if (maskSensitive && result.snapshot) result.snapshot = maskSensitiveText(result.snapshot);
+      return { tabId: tab.id, ...result };
+    }
+
+    case "copy_content": {
+      const tab = await resolveTab(params.tabId, config);
+      const target = params.target || "page";
+      const toClipboard = params.toClipboard !== false;
+      const asHtml = Boolean(params.asHtml);
+      const maxLength = Math.min(Number(params.maxLength) || 15000, 100000);
+      const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
+
+      if (target === "url") {
+        const text = params.markdown ? `[${tab.title || tab.url}](${tab.url})` : tab.url;
+        if (toClipboard && !/^(chrome|edge|about|moz-extension):/i.test(tab.url || "")) {
+          try {
+            await api.scripting.executeScript({
+              target: { tabId: tab.id },
+              args: [text],
+              func: async (val) => {
+                try {
+                  await navigator.clipboard.writeText(val);
+                } catch {
+                  const ta = document.createElement("textarea");
+                  ta.value = val;
+                  ta.style.position = "fixed";
+                  ta.style.opacity = "0";
+                  document.body.appendChild(ta);
+                  ta.select();
+                  document.execCommand("copy");
+                  ta.remove();
+                }
+              },
+            });
+          } catch {}
+        }
+        return { ok: true, tabId: tab.id, target: "url", copiedToClipboard: toClipboard, length: text.length, text };
+      }
+
+      ensureScriptableUrl(tab.url);
+      const [{ result }] = await api.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [target, params.ref || null, params.selector || null, asHtml, toClipboard, maxLength],
+        func: async (mode, ref, selector, wantHtml, copyClip, maxLen) => {
+          function deepQuery(root, sel) {
+            const d = root.querySelector(sel);
+            if (d) return d;
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) {
+                const hit = deepQuery(el.shadowRoot, sel);
+                if (hit) return hit;
+              }
+            }
+            return null;
+          }
+
+          let content = "";
+          if (mode === "selection") {
+            content = (window.getSelection()?.toString() || "").trim();
+            if (!content) return { ok: false, error: "No text is currently selected on the page." };
+          } else if (mode === "element") {
+            const el =
+              ref && window.__UAB_REFS__?.[ref]
+                ? window.__UAB_REFS__[ref]
+                : selector
+                  ? deepQuery(document, selector)
+                  : null;
+            if (!el) return { ok: false, error: `Element not found (${ref || selector || "none"})` };
+            content = wantHtml ? el.outerHTML : (el.innerText || el.value || el.textContent || "").trim();
+          } else if (mode === "code") {
+            const blocks = Array.from(document.querySelectorAll("pre, code"))
+              .filter((el) => el.tagName === "PRE" || !el.closest("pre"))
+              .map((el) => (el.innerText || el.textContent || "").trim())
+              .filter((t) => t.length > 0);
+            if (blocks.length === 0) return { ok: false, error: "No code blocks found on this page." };
+            content = blocks.join("\n\n---\n\n");
+          } else {
+            const root = document.querySelector("article, main, [role='main']") || document.body;
+            content = wantHtml ? root.innerHTML : (root?.innerText || "").replace(/\n{3,}/g, "\n\n").trim();
+          }
+
+          if (content.length > maxLen) {
+            content = content.slice(0, maxLen) + `\n...[truncated ${content.length - maxLen} chars]`;
+          }
+
+          let clipboardOk = false;
+          if (copyClip && content) {
+            try {
+              await navigator.clipboard.writeText(content);
+              clipboardOk = true;
+            } catch {
+              try {
+                const ta = document.createElement("textarea");
+                ta.value = content;
+                ta.style.position = "fixed";
+                ta.style.opacity = "0";
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                clipboardOk = document.execCommand("copy");
+                ta.remove();
+              } catch {}
+            }
+          }
+
+          return { ok: true, target: mode, copiedToClipboard: clipboardOk, length: content.length, text: content };
+        },
+      });
+
+      if (!result.ok) throw new Error(result.error);
+      if (maskSensitive) result.text = maskSensitiveText(result.text);
       return { tabId: tab.id, ...result };
     }
 
@@ -2687,8 +2803,9 @@ api.runtime.onMessage.addListener((msg, _sender, sendResp) => {
       }
       sendResp({ ok: true });
     } else if (msg.type === "reconnect") {
+      reconnectDelay = BASE_RECONNECT_MS;
       disconnect("connecting");
-      connect();
+      connect(true);
       sendResp({ ok: true });
     } else if (msg.type === "clear_log") {
       await api.storage.local.set({ activityLog: [] });
@@ -2698,12 +2815,19 @@ api.runtime.onMessage.addListener((msg, _sender, sendResp) => {
   return true;
 });
 
-api.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
 api.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === ALARM_NAME) connect();
+  if (alarm.name === ALARM_NAME && (!ws || ws.readyState !== WebSocket.OPEN)) {
+    connect(false);
+  }
 });
 
-api.runtime.onStartup.addListener(() => connect());
-api.runtime.onInstalled.addListener(() => connect());
+api.runtime.onStartup.addListener(() => {
+  api.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+  connect(false);
+});
+api.runtime.onInstalled.addListener(() => {
+  api.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
+  connect(true);
+});
 
-connect();
+connect(false);

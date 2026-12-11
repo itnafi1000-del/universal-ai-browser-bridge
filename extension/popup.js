@@ -40,6 +40,7 @@ document.querySelectorAll(".citem[data-perm]").forEach((btn) => {
 
 let isEditingText = false;
 let latestConfig = null;
+let lastRenderSignature = "";
 
 // Segmented Tab Switching
 document.querySelectorAll(".seg-btn").forEach((btn) => {
@@ -87,6 +88,18 @@ function updateDomainFieldUI(mode, cfg) {
 }
 
 function renderState(data) {
+  // Skip redundant DOM rebuilds when nothing changed (prevents flickering & scroll jumps)
+  const sig = JSON.stringify({
+    s: data.state,
+    w: data.isWorking,
+    ca: data.currentAction,
+    a: data.connectedAgents,
+    c: data.config,
+    l: data.activityLog,
+  });
+  if (sig === lastRenderSignature) return;
+  lastRenderSignature = sig;
+
   const state = data.isWorking ? "working" : data.state || "disconnected";
   statusBadge.className = `status-pill ${state}`;
   statusText.textContent =
@@ -276,4 +289,4 @@ clearLogBtn.addEventListener("click", () => {
 });
 
 load();
-setInterval(load, 800);
+setInterval(load, 2000);
