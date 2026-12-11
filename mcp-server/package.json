@@ -1,6 +1,6 @@
 {
   "name": "chrome-bridge-mcp",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "description": "Universal Multi-Agent MCP server & local WebSocket hub with full mouse/keyboard controls and console/network debugging for Antigravity, Claude, Codex, and Cursor.",
   "type": "module",
   "main": "index.js",

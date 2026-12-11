@@ -84,17 +84,46 @@ const ACTION_PERMISSION_MAP = {
 
 const ALARM_NAME = "universal-bridge-keepalive";
 const PING_INTERVAL_MS = 15000;
+const PONG_TIMEOUT_MS = 5000;
 const BASE_RECONNECT_MS = 3000;
 const MAX_RECONNECT_MS = 20000;
+const SCRIPT_TIMEOUT_MS = 12000;
+const OVERLAY_TIMEOUT_MS = 1500;
+const DEBUGGER_TIMEOUT_MS = 10000;
+const ACTION_TIMEOUT_MS = 18000;
 
 let ws = null;
 let pingTimer = null;
+let pongTimer = null;
 let reconnectTimer = null;
 let reconnectDelay = BASE_RECONNECT_MS;
 let connectionState = "disconnected";
 let connectedAgents = [];
+let activeVisualActions = 0;
 let isWorking = false;
 let currentAction = "";
+
+function withTimeout(promise, ms, label = "operation") {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Extension timed out after ${ms}ms during ${label}`));
+    }, ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function execScript(opts, timeoutMs = SCRIPT_TIMEOUT_MS, label = "executeScript") {
+  return withTimeout(api.scripting.executeScript(opts), timeoutMs, label);
+}
 
 async function getConfig() {
   const stored = await api.storage.local.get([
@@ -164,6 +193,10 @@ function stopTimers() {
     clearInterval(pingTimer);
     pingTimer = null;
   }
+  if (pongTimer) {
+    clearTimeout(pongTimer);
+    pongTimer = null;
+  }
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -228,7 +261,18 @@ async function connect(showConnectingBadge = false) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
           ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
-        } catch {}
+          if (!pongTimer) {
+            pongTimer = setTimeout(() => {
+              pongTimer = null;
+              // Hub stopped answering pongs — recycle zombie socket
+              disconnect("disconnected");
+              scheduleReconnect();
+            }, PONG_TIMEOUT_MS);
+          }
+        } catch {
+          disconnect("disconnected");
+          scheduleReconnect();
+        }
       }
     }, PING_INTERVAL_MS);
   };
@@ -241,7 +285,22 @@ async function connect(showConnectingBadge = false) {
       return;
     }
 
-    if (msg.type === "pong") return;
+    if (msg.type === "pong") {
+      if (pongTimer) {
+        clearTimeout(pongTimer);
+        pongTimer = null;
+      }
+      return;
+    }
+
+    if (msg.type === "hub_ping") {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "hub_pong", ts: msg.ts || Date.now() }));
+        } catch {}
+      }
+      return;
+    }
 
     if (msg.type === "agents_update" && Array.isArray(msg.agents)) {
       connectedAgents = msg.agents;
@@ -278,12 +337,13 @@ async function connect(showConnectingBadge = false) {
 
       try {
         if (isVisualAction) {
+          activeVisualActions++;
           isWorking = true;
           currentAction = msg.action;
           updateBadge("working");
           if (cfg.privacy?.highlightActions) {
             try {
-              const t = await resolveTab(msg.params?.tabId, cfg);
+              const t = await withTimeout(resolveTab(msg.params?.tabId, cfg), 2000, "resolveTab");
               if (t && !/^(chrome|chrome-extension|edge|brave|opera|vivaldi|arc|moz-extension|about|devtools):/i.test(t.url || "")) {
                 overlayTabId = t.id;
                 await setPageOverlay(t.id, "working", `${agentName}: ${msg.action}`);
@@ -292,12 +352,20 @@ async function connect(showConnectingBadge = false) {
           }
         }
 
-        const result = await handleAction(msg.action, msg.params || {}, cfg);
+        const perActionTimeout =
+          msg.action === "wait_for_selector" || msg.action === "manage_downloads" || msg.action === "batch_actions"
+            ? Math.max(ACTION_TIMEOUT_MS, Number(msg.params?.timeoutMs || 0) + 5000)
+            : ACTION_TIMEOUT_MS;
+
+        const result = await withTimeout(
+          handleAction(msg.action, msg.params || {}, cfg),
+          perActionTimeout,
+          `action '${msg.action}'`
+        );
         sendResponse(msg.id, result, null);
         if (msg.action !== "upload_file_init" && msg.action !== "upload_file_chunk") {
           await addLog(agentName, msg.action, summarizeParams(msg.params), true);
         }
-        // If open_tab or navigate created/updated a tab, show idle blue border on that tab too
         if (isVisualAction && cfg.privacy?.highlightActions && (result?.tabId || result?.id)) {
           overlayTabId = result.tabId || result.id;
         }
@@ -307,13 +375,14 @@ async function connect(showConnectingBadge = false) {
         await addLog(agentName, msg.action, errMsg, false);
       } finally {
         if (isVisualAction) {
-          isWorking = false;
-          currentAction = "";
-          if (ws && ws.readyState === WebSocket.OPEN) updateBadge("connected");
+          activeVisualActions = Math.max(0, activeVisualActions - 1);
+          if (activeVisualActions === 0) {
+            isWorking = false;
+            currentAction = "";
+            if (ws && ws.readyState === WebSocket.OPEN) updateBadge("connected");
+          }
           if (overlayTabId && cfg.privacy?.highlightActions) {
-            try {
-              await setPageOverlay(overlayTabId, "idle", "AI Ready — Safe to click");
-            } catch {}
+            setPageOverlay(overlayTabId, "idle", "AI Ready — Safe to click").catch(() => {});
           }
         }
       }
@@ -489,10 +558,11 @@ function waitForTabLoad(tabId, timeoutMs = 15000) {
 
 async function setPageOverlay(tabId, mode, label = "", coords = null) {
   try {
-    await api.scripting.executeScript({
-      target: { tabId },
-      args: [mode, label, coords],
-      func: (overlayMode, text, pt) => {
+    await execScript(
+      {
+        target: { tabId },
+        args: [mode, label, coords],
+        func: (overlayMode, text, pt) => {
         const ID = "__uab_live_overlay__";
         let host = document.getElementById(ID);
         if (overlayMode === "off") {
@@ -632,24 +702,35 @@ async function setPageOverlay(tabId, mode, label = "", coords = null) {
           }
         }
       },
-    });
+    },
+    OVERLAY_TIMEOUT_MS,
+    "setPageOverlay"
+    );
   } catch {}
 }
 
 async function runInMainWorld(tabId, func, args = []) {
   try {
-    return await api.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      args,
-      func,
-    });
+    return await execScript(
+      {
+        target: { tabId },
+        world: "MAIN",
+        args,
+        func,
+      },
+      SCRIPT_TIMEOUT_MS,
+      "runInMainWorld"
+    );
   } catch {
-    return await api.scripting.executeScript({
-      target: { tabId },
-      args,
-      func,
-    });
+    return await execScript(
+      {
+        target: { tabId },
+        args,
+        func,
+      },
+      SCRIPT_TIMEOUT_MS,
+      "runInMainWorld(fallback)"
+    );
   }
 }
 
@@ -876,7 +957,7 @@ async function handleAction(action, params, config) {
       const diffOnly = Boolean(params.diffOnly);
       const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
 
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [viewportOnly, maxElements, includeText, maxTextLength, diffOnly, maskSensitive],
         func: (vpOnly, maxEls, withText, maxTxt, onlyDiff, shouldMask) => {
@@ -1036,7 +1117,7 @@ async function handleAction(action, params, config) {
         const text = params.markdown ? `[${tab.title || tab.url}](${tab.url})` : tab.url;
         if (toClipboard && !/^(chrome|edge|about|moz-extension):/i.test(tab.url || "")) {
           try {
-            await api.scripting.executeScript({
+            await execScript({
               target: { tabId: tab.id },
               args: [text],
               func: async (val) => {
@@ -1060,7 +1141,7 @@ async function handleAction(action, params, config) {
       }
 
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [target, params.ref || null, params.selector || null, asHtml, toClipboard, maxLength],
         func: async (mode, ref, selector, wantHtml, copyClip, maxLen) => {
@@ -1141,7 +1222,7 @@ async function handleAction(action, params, config) {
       const includeElements = params.includeElements !== false;
       const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
 
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [maxLen, includeElements, maskSensitive],
         func: (maxTextLength, includeInteractive, shouldMask) => {
@@ -1243,7 +1324,7 @@ async function handleAction(action, params, config) {
       ensureScriptableUrl(tab.url);
       const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
 
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.selector, params.limit || 25, maskSensitive],
         func: (selector, limit, shouldMask) => {
@@ -1289,7 +1370,7 @@ async function handleAction(action, params, config) {
     case "click_element": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [
           params.ref || null,
@@ -1357,18 +1438,27 @@ async function handleAction(action, params, config) {
             setTimeout(() => box.remove(), 580);
           }
 
+          function deepQueryAll(root, sel, out = []) {
+            try {
+              for (const n of root.querySelectorAll(sel)) out.push(n);
+            } catch {}
+            for (const n of root.querySelectorAll("*")) {
+              if (n.shadowRoot) deepQueryAll(n.shadowRoot, sel, out);
+            }
+            return out;
+          }
+
           let el = null;
           if (ref && window.__UAB_REFS__?.[ref]) {
             el = window.__UAB_REFS__[ref];
             if (!el.isConnected) return { ok: false, error: `Ref '${ref}' is stale; call page_snapshot again.` };
           } else if (selector) {
-            el = document.querySelectorAll(selector)[index] || null;
+            el = deepQueryAll(document, selector)[index] || null;
           } else if (text) {
             const target = text.trim().toLowerCase();
-            const candidates = Array.from(
-              document.querySelectorAll(
-                'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], label, span, div'
-              )
+            const candidates = deepQueryAll(
+              document,
+              'a, button, input[type="submit"], input[type="button"], [role="button"], [role="link"], ytcp-icon-button, tp-yt-paper-icon-button, label, span, div'
             ).filter((node) => {
               const t = (node.innerText || node.value || node.getAttribute("aria-label") || "")
                 .trim()
@@ -1392,7 +1482,9 @@ async function handleAction(action, params, config) {
           if (!el) return { ok: false, error: `Element not found (${ref || selector || text || `${x},${y}`})` };
 
           if (x == null || y == null) {
-            el.scrollIntoView({ behavior: "instant", block: "center" });
+            try {
+              el.scrollIntoView({ behavior: "instant", block: "center" });
+            } catch {}
           }
           const rect = el.getBoundingClientRect();
           const cx = x != null ? x : Math.round(rect.left + rect.width / 2);
@@ -1400,32 +1492,51 @@ async function handleAction(action, params, config) {
           const btnCode = button === "right" ? 2 : button === "middle" ? 1 : 0;
 
           flash(el, cx, cy, button === "right" ? "AI: right-click" : clickCount === 2 ? "AI: dblclick" : "AI: click");
-          el.focus?.();
+          try {
+            el.focus?.();
+          } catch {}
 
-          const base = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btnCode, detail: clickCount };
-          for (let i = 1; i <= clickCount; i++) {
-            const opts = { ...base, detail: i };
-            el.dispatchEvent(new PointerEvent("pointerdown", opts));
-            el.dispatchEvent(new MouseEvent("mousedown", opts));
-            el.dispatchEvent(new PointerEvent("pointerup", opts));
-            el.dispatchEvent(new MouseEvent("mouseup", opts));
-            if (button === "left") {
-              if (i === 1 && clickCount === 1) el.click();
-              else el.dispatchEvent(new MouseEvent("click", opts));
-            } else if (button === "right") {
-              el.dispatchEvent(new MouseEvent("contextmenu", opts));
-            } else {
-              el.dispatchEvent(new MouseEvent("auxclick", opts));
+          // Safely dispatch click events (composed: true pierces Shadow DOM boundaries like YouTube Studio's <ytcp-icon-button>)
+          const base = {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clientX: cx,
+            clientY: cy,
+            button: btnCode,
+            detail: clickCount,
+          };
+          const tagName = el.tagName.toLowerCase();
+          const labelText = (el.innerText || el.value || el.getAttribute("aria-label") || "").trim().slice(0, 100);
+          try {
+            for (let i = 1; i <= clickCount; i++) {
+              const opts = { ...base, detail: i };
+              el.dispatchEvent(new PointerEvent("pointerdown", opts));
+              el.dispatchEvent(new MouseEvent("mousedown", opts));
+              el.dispatchEvent(new PointerEvent("pointerup", opts));
+              el.dispatchEvent(new MouseEvent("mouseup", opts));
+              if (button === "left") {
+                if (i === 1 && clickCount === 1) {
+                  // For Shadow DOM custom elements (e.g. ytcp-icon-button), invoke click inside a microtask-safe try block
+                  el.click();
+                } else {
+                  el.dispatchEvent(new MouseEvent("click", opts));
+                }
+              } else if (button === "right") {
+                el.dispatchEvent(new MouseEvent("contextmenu", opts));
+              } else {
+                el.dispatchEvent(new MouseEvent("auxclick", opts));
+              }
             }
-          }
-          if (clickCount === 2 && button === "left") {
-            el.dispatchEvent(new MouseEvent("dblclick", base));
-          }
+            if (clickCount === 2 && button === "left") {
+              el.dispatchEvent(new MouseEvent("dblclick", base));
+            }
+          } catch {}
 
           return {
             ok: true,
-            tag: el.tagName.toLowerCase(),
-            text: (el.innerText || el.value || "").trim().slice(0, 100),
+            tag: tagName,
+            text: labelText,
             x: cx,
             y: cy,
             button,
@@ -1438,7 +1549,11 @@ async function handleAction(action, params, config) {
       if (params.autoDiff !== false && !params._inBatch && config.permissions?.read) {
         await new Promise((r) => setTimeout(r, 120));
         try {
-          diff = await handleAction("page_snapshot", { tabId: tab.id, diffOnly: true, viewportOnly: true }, config);
+          diff = await withTimeout(
+            handleAction("page_snapshot", { tabId: tab.id, diffOnly: true, viewportOnly: true }, config),
+            2500,
+            "click autoDiff"
+          );
         } catch {}
       }
       return { tabId: tab.id, ...result, diff };
@@ -1447,7 +1562,7 @@ async function handleAction(action, params, config) {
     case "hover_element": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.ref || null, params.selector || null, params.text || null, params.x ?? null, params.y ?? null, params.index || 0, highlight],
         func: (ref, selector, text, x, y, index, doHighlight) => {
@@ -1509,7 +1624,7 @@ async function handleAction(action, params, config) {
     case "mouse_action": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [
           params.action,
@@ -1569,7 +1684,7 @@ async function handleAction(action, params, config) {
     case "drag_and_drop": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [
           params.fromSelector || null,
@@ -1617,7 +1732,7 @@ async function handleAction(action, params, config) {
     case "select_option": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.ref || null, params.selector || null, params.value ?? null, params.label ?? null, params.index ?? null],
         func: (ref, selector, value, label, index) => {
@@ -1647,7 +1762,7 @@ async function handleAction(action, params, config) {
     case "type_text": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.ref || null, params.selector || null, params.text, params.clear !== false, Boolean(params.pressEnter), highlight],
         func: (ref, selector, text, clear, pressEnter, doHighlight) => {
@@ -1728,7 +1843,7 @@ async function handleAction(action, params, config) {
     case "press_key": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [
           params.key,
@@ -1809,7 +1924,7 @@ async function handleAction(action, params, config) {
     case "scroll_page": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.direction || "down", params.amount || 600, params.selector || null],
         func: (direction, amount, selector) => {
@@ -1833,7 +1948,7 @@ async function handleAction(action, params, config) {
     case "wait_for_selector": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.selector, params.timeoutMs || 10000],
         func: (selector, timeoutMs) => {
@@ -2000,7 +2115,7 @@ async function handleAction(action, params, config) {
       }
 
       const maskSensitive = Boolean(config.privacy?.maskSensitiveData);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [
           platform,
@@ -2460,25 +2575,37 @@ async function handleAction(action, params, config) {
 
       const target = { tabId: tab.id };
       const sendCdp = (method, cmdParams = {}) =>
-        new Promise((resolve, reject) => {
-          api.debugger.sendCommand(target, method, cmdParams, (res) => {
-            if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
-            else resolve(res);
-          });
-        });
+        withTimeout(
+          new Promise((resolve, reject) => {
+            api.debugger.sendCommand(target, method, cmdParams, (res) => {
+              if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
+              else resolve(res);
+            });
+          }),
+          DEBUGGER_TIMEOUT_MS,
+          `CDP ${method}`
+        );
 
       const attachCdp = () =>
-        new Promise((resolve, reject) => {
-          api.debugger.attach(target, "1.3", () => {
-            if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
-            else resolve();
-          });
-        });
+        withTimeout(
+          new Promise((resolve, reject) => {
+            api.debugger.attach(target, "1.3", () => {
+              if (api.runtime.lastError) reject(new Error(api.runtime.lastError.message));
+              else resolve();
+            });
+          }),
+          DEBUGGER_TIMEOUT_MS,
+          "debugger.attach"
+        );
 
       const detachCdp = () =>
-        new Promise((resolve) => {
-          api.debugger.detach(target, () => resolve());
-        });
+        withTimeout(
+          new Promise((resolve) => {
+            api.debugger.detach(target, () => resolve());
+          }),
+          3000,
+          "debugger.detach"
+        ).catch(() => {});
 
       function getAttr(node, attrName) {
         const attrs = node.attributes || [];
@@ -2567,7 +2694,7 @@ async function handleAction(action, params, config) {
     case "upload_file_init": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      await api.scripting.executeScript({
+      await execScript({
         target: { tabId: tab.id },
         args: [params.uploadId],
         func: (uploadId) => {
@@ -2581,7 +2708,7 @@ async function handleAction(action, params, config) {
     case "upload_file_chunk": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [params.uploadId, params.chunkBase64],
         func: (uploadId, chunkBase64) => {
@@ -2602,7 +2729,7 @@ async function handleAction(action, params, config) {
     case "upload_file_commit": {
       const tab = await resolveTab(params.tabId, config);
       ensureScriptableUrl(tab.url);
-      const [{ result }] = await api.scripting.executeScript({
+      const [{ result }] = await execScript({
         target: { tabId: tab.id },
         args: [
           params.uploadId,

@@ -9,6 +9,8 @@ import { z } from "zod";
 const PORT = Number(process.env.CHROME_BRIDGE_PORT || 18923);
 const HOST = "127.0.0.1";
 const REQUEST_TIMEOUT_MS = Number(process.env.CHROME_BRIDGE_TIMEOUT_MS || 25000);
+const HUB_PING_INTERVAL_MS = Number(process.env.CHROME_BRIDGE_PING_INTERVAL_MS || 15000);
+const HUB_PONG_TIMEOUT_MS = Number(process.env.CHROME_BRIDGE_PONG_TIMEOUT_MS || 5000);
 const MAX_UPLOAD_MB = Number(process.env.CHROME_BRIDGE_MAX_UPLOAD_MB || 150);
 const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks for smooth large-video transfers
 const AUTH_TOKEN = (process.env.CHROME_BRIDGE_TOKEN || "").trim();
@@ -98,8 +100,75 @@ let mode = "init"; // "hub" | "peer"
 let wss = null;
 let extensionSocket = null;
 let extensionMeta = null;
+let extHeartbeatTimer = null;
+let extPongTimer = null;
+let extPingSentAt = 0;
 let peerSocket = null;
 let peerReconnectTimer = null;
+
+function stopExtensionHeartbeat() {
+  if (extHeartbeatTimer) {
+    clearInterval(extHeartbeatTimer);
+    extHeartbeatTimer = null;
+  }
+  if (extPongTimer) {
+    clearTimeout(extPongTimer);
+    extPongTimer = null;
+  }
+}
+
+function dropExtensionSocket(reason = "Browser extension disconnected") {
+  stopExtensionHeartbeat();
+  const sock = extensionSocket;
+  extensionSocket = null;
+  extensionMeta = null;
+  if (sock) {
+    try {
+      sock.terminate();
+    } catch {}
+  }
+  for (const [id, pending] of hubPending.entries()) {
+    clearTimeout(pending.timer);
+    if (pending.peerWs && pending.peerWs.readyState === WebSocket.OPEN) {
+      pending.peerWs.send(
+        JSON.stringify({
+          type: "agent_response",
+          id: pending.origId,
+          error: reason,
+        })
+      );
+      pending.resolve();
+    } else {
+      pending.reject(new Error(reason));
+    }
+    hubPending.delete(id);
+  }
+}
+
+function startExtensionHeartbeat(ws) {
+  stopExtensionHeartbeat();
+  extHeartbeatTimer = setInterval(() => {
+    if (extensionSocket !== ws || ws.readyState !== WebSocket.OPEN) {
+      stopExtensionHeartbeat();
+      return;
+    }
+    if (extPongTimer) return; // already awaiting pong
+    extPingSentAt = Date.now();
+    try {
+      ws.send(JSON.stringify({ type: "hub_ping", ts: extPingSentAt }));
+    } catch {
+      dropExtensionSocket("Browser extension connection lost (ping send failed)");
+      return;
+    }
+    extPongTimer = setTimeout(() => {
+      extPongTimer = null;
+      if (extensionSocket === ws) {
+        log(`Zombie extension socket detected (missed hub_pong for >${HUB_PONG_TIMEOUT_MS}ms) — terminating`);
+        dropExtensionSocket(`Browser extension unresponsive (missed heartbeat pong >${HUB_PONG_TIMEOUT_MS}ms)`);
+      }
+    }, HUB_PONG_TIMEOUT_MS);
+  }, HUB_PING_INTERVAL_MS);
+}
 
 // Hub state
 const connectedPeerAgents = new Map(); // ws -> { name, connectedAt }
@@ -232,9 +301,28 @@ function startHub() {
       }
 
       if (msg.type === "ping") {
+        if (extensionSocket === ws && extensionMeta) {
+          extensionMeta.lastSeenAt = new Date().toISOString();
+        }
         try {
           ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
         } catch {}
+        return;
+      }
+
+      if (msg.type === "hub_pong") {
+        if (extensionSocket === ws) {
+          if (extPongTimer) {
+            clearTimeout(extPongTimer);
+            extPongTimer = null;
+          }
+          const now = Date.now();
+          if (extensionMeta) {
+            extensionMeta.lastPongAt = new Date(now).toISOString();
+            extensionMeta.lastPongLatencyMs = extPingSentAt ? Math.max(0, now - extPingSentAt) : 0;
+            extensionMeta.lastSeenAt = extensionMeta.lastPongAt;
+          }
+        }
         return;
       }
 
@@ -253,12 +341,17 @@ function startHub() {
             } catch {}
           }
           extensionSocket = ws;
+          const nowIso = new Date().toISOString();
           extensionMeta = {
-            connectedAt: new Date().toISOString(),
+            connectedAt: nowIso,
+            lastPongAt: nowIso,
+            lastPongLatencyMs: 0,
+            lastSeenAt: nowIso,
             version: msg.version,
             userAgent: msg.userAgent,
           };
           log(`Browser extension connected (v${msg.version || "?"})`);
+          startExtensionHeartbeat(ws);
           broadcastAgentsToExtension();
         } else if (role === "agent") {
           connectedPeerAgents.set(ws, {
@@ -286,6 +379,9 @@ function startHub() {
       }
 
       if (msg.type === "response" && msg.id != null) {
+        if (extensionSocket === ws && extensionMeta) {
+          extensionMeta.lastSeenAt = new Date().toISOString();
+        }
         const pending = hubPending.get(msg.id);
         if (!pending) return;
         clearTimeout(pending.timer);
@@ -377,25 +473,8 @@ function startHub() {
 
     ws.on("close", () => {
       if (extensionSocket === ws) {
-        extensionSocket = null;
-        extensionMeta = null;
         log("Browser extension disconnected");
-        for (const [id, pending] of hubPending.entries()) {
-          clearTimeout(pending.timer);
-          if (pending.peerWs && pending.peerWs.readyState === WebSocket.OPEN) {
-            pending.peerWs.send(
-              JSON.stringify({
-                type: "agent_response",
-                id: pending.origId,
-                error: "Browser extension disconnected during command",
-              })
-            );
-            pending.resolve();
-          } else {
-            pending.reject(new Error("Browser extension disconnected during command"));
-          }
-          hubPending.delete(id);
-        }
+        dropExtensionSocket("Browser extension disconnected during command");
       }
       if (connectedPeerAgents.has(ws)) {
         const info = connectedPeerAgents.get(ws);
@@ -535,7 +614,7 @@ startHub();
 
 const server = new McpServer({
   name: "chrome-bridge-mcp",
-  version: "2.9.0",
+  version: "2.9.1",
 });
 
 server.server.oninitialized = () => {
@@ -551,34 +630,52 @@ server.server.oninitialized = () => {
   }
 };
 
-// --- 1. Status ---
+// --- 1. Live-Verified Status ---
 registerTool(
   "browser_status",
-  "Check browser extension connection, active permissions, privacy mode, connected AI agents, and active tab summary.",
+  "Live-verify browser extension connection, heartbeat latency, active permissions, privacy mode, connected AI agents, and active tab summary.",
   {},
   async () => {
     try {
       if (mode === "peer") {
-        return textResult(await sendCommand("__hub_status", {}));
+        return textResult(await sendCommand("__hub_status", {}, 6000));
       }
       if (!extensionSocket || extensionSocket.readyState !== WebSocket.OPEN) {
         return textResult({
           connected: false,
+          alive: false,
           mode: "hub",
           wsUrl: `ws://${HOST}:${PORT}`,
           connectedAgents: getConnectedAgentNames(),
           message: "Browser extension is not connected.",
         });
       }
-      const info = await sendCommand("status");
-      return textResult({
-        connected: true,
-        mode: "hub",
-        wsUrl: `ws://${HOST}:${PORT}`,
-        connectedAgents: getConnectedAgentNames(),
-        meta: extensionMeta,
-        ...info,
-      });
+      const start = Date.now();
+      try {
+        const info = await sendCommand("status", {}, 5000);
+        const rttMs = Date.now() - start;
+        return textResult({
+          connected: true,
+          alive: true,
+          liveRttMs: rttMs,
+          mode: "hub",
+          wsUrl: `ws://${HOST}:${PORT}`,
+          connectedAgents: getConnectedAgentNames(),
+          meta: extensionMeta,
+          ...info,
+        });
+      } catch (err) {
+        // Live liveness probe failed — drop zombie socket immediately
+        dropExtensionSocket(`Extension failed live status check: ${err.message}`);
+        return textResult({
+          connected: false,
+          alive: false,
+          mode: "hub",
+          wsUrl: `ws://${HOST}:${PORT}`,
+          connectedAgents: getConnectedAgentNames(),
+          message: `Dropped unresponsive zombie extension socket (${err.message}). Waiting for automatic reconnect.`,
+        });
+      }
     } catch (err) {
       return errorResult(err);
     }
@@ -588,11 +685,11 @@ registerTool(
 // --- 2-6. Tabs & Navigation ---
 registerTool(
   "list_tabs",
-  "List open browser tabs in compact one-line format (id, active, title, url).",
+  "List open browser tabs live from the extension in compact one-line format (id, active, title, url).",
   {},
   async () => {
     try {
-      const tabs = await sendCommand("list_tabs");
+      const tabs = await sendCommand("list_tabs", {}, 8000);
       const compact = tabs
         .map((t) => `#${t.id}${t.active ? " [active]" : ""} | ${t.title || ""} | ${t.url || ""}`)
         .join("\n");
@@ -1386,4 +1483,4 @@ registerTool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
-log(`Universal MCP stdio server v2.9.0 started (profile=${PROFILE})`);
+log(`Universal MCP stdio server v2.9.1 started (profile=${PROFILE}, heartbeat=${HUB_PING_INTERVAL_MS}ms/${HUB_PONG_TIMEOUT_MS}ms)`);
